@@ -1,6 +1,5 @@
 // obsidian.ts — Obsidian CLI & vault operations
 
-import { join } from "node:path"
 import { type DateParts, formatDatePath, getDatePartsFor } from "./dates.ts"
 import { PLAN_DIR_PATTERN } from "./path-style.ts"
 import { appendRevisionToCallout } from "./session-state.ts"
@@ -89,20 +88,6 @@ export function createVaultNote(
   }
 }
 
-/** Resolve the absolute filesystem path of an Obsidian vault via the CLI. */
-export function getVaultPath(vault?: string): string | null {
-  try {
-    const args = vault
-      ? ["obsidian", `vault=${vault}`, "vault", "info=path"]
-      : ["obsidian", "vault", "info=path"]
-    const result = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
-    const path = result.stdout.toString().trim()
-    return path && result.exitCode === 0 ? path : null
-  } catch {
-    return null
-  }
-}
-
 /** List immediate child folder names under a vault folder. */
 export function listVaultFolders(folderRel: string, vault?: string): string[] {
   const result = runObsidian(["folders", `folder=${folderRel}`], vault)
@@ -116,6 +101,19 @@ export function listVaultFolders(folderRel: string, vault?: string): string[] {
       return line.split("/").length === depth
     })
     .map((line) => line.slice(prefix.length))
+}
+
+/** List every folder beneath a vault folder, recursively, as vault-relative
+ *  paths. The CLI's `folders` command already returns the full descendant tree,
+ *  so one invocation replaces a recursive directory walk. */
+export function listVaultFoldersRecursive(folderRel: string, vault?: string): string[] {
+  const result = runObsidian(["folders", `folder=${folderRel}`], vault)
+  if (result.exitCode !== 0) return []
+  const prefix = `${folderRel}/`
+  return result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(prefix))
 }
 
 /** Return the next plan counter for a vault-relative date directory by
@@ -167,6 +165,142 @@ export function readVaultNote(pathRel: string, vault?: string): string | null {
   const result = runObsidian(["read", `path=${pathWithExt}`], vault)
   if (result.exitCode !== 0) return null
   return result.stdout || null
+}
+
+/** Verify the configured vault is reachable through the Obsidian CLI.
+ *
+ *  Replaces the old `getVaultPath() !== null` precondition. Note that an unknown
+ *  vault name makes the CLI print `Vault not found.` — which does *not* carry the
+ *  `Error:` prefix that `runObsidian` detects — so it is matched explicitly. */
+export function vaultIsAccessible(vault?: string): boolean {
+  const result = runObsidian(["vault", "info=name"], vault)
+  if (result.exitCode !== 0) return false
+  const out = result.stdout
+  return out.length > 0 && !/not found\.?$/i.test(out)
+}
+
+/** Read a vault note **without** trimming surrounding whitespace.
+ *
+ *  `runObsidian` trims its stdout, which silently discards a note's trailing
+ *  newlines. That is harmless when the content is only parsed, but lossy for
+ *  read-modify-write cycles (journal callout appends, frontmatter backfill),
+ *  which would strip trailing blank lines on every rewrite. Use this whenever
+ *  the content read back will be written to the vault again.
+ *
+ *  Returns null if the note doesn't exist or the CLI fails. */
+export function readVaultNoteRaw(pathRel: string, vault?: string): string | null {
+  try {
+    const pathWithExt = ensureMdExt(pathRel)
+    const cmd = vault
+      ? ["obsidian", `vault=${vault}`, "read", `path=${pathWithExt}`]
+      : ["obsidian", "read", `path=${pathWithExt}`]
+    const result = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" })
+    const stdout = result.stdout.toString()
+    // The CLI exits 0 even on errors — detect via the stdout prefix (see runObsidian).
+    if (result.exitCode !== 0 || stdout.trimStart().startsWith("Error:")) return null
+    return stdout
+  } catch {
+    return null
+  }
+}
+
+/** Async variant of readVaultNoteRaw, for concurrent batch reads (the frontmatter
+ *  backfill's worker pool). Same untrimmed semantics and error detection. */
+export async function readVaultNoteRawAsync(
+  pathRel: string,
+  vault?: string,
+  timeoutMs: number = OBSIDIAN_ASYNC_TIMEOUT_MS,
+): Promise<string | null> {
+  try {
+    const pathWithExt = ensureMdExt(pathRel)
+    const cmd = vault
+      ? ["obsidian", `vault=${vault}`, "read", `path=${pathWithExt}`]
+      : ["obsidian", "read", `path=${pathWithExt}`]
+    const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watchdog = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => {
+        proc.kill()
+        resolve("timeout")
+      }, timeoutMs)
+    })
+    const completion = Promise.all([new Response(proc.stdout).text(), proc.exited])
+    const result = await Promise.race([completion, watchdog])
+    clearTimeout(timer)
+    if (result === "timeout") return null
+    const [stdout, rawExit] = result
+    if (rawExit !== 0 || stdout.trimStart().startsWith("Error:")) return null
+    return stdout
+  } catch {
+    return null
+  }
+}
+
+/** List files anywhere beneath a vault folder, recursively, as vault-relative
+ *  paths. The CLI's `files` command already returns the full descendant tree,
+ *  so one invocation replaces a recursive directory walk. Pass `ext` to filter
+ *  by extension (without the leading dot). */
+export function listVaultFilesRecursive(folderRel: string, vault?: string, ext?: string): string[] {
+  const args = ext
+    ? ["files", `folder=${folderRel}`, `ext=${ext}`]
+    : ["files", `folder=${folderRel}`]
+  const result = runObsidian(args, vault)
+  if (result.exitCode !== 0) return []
+  const prefix = `${folderRel}/`
+  return result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(prefix))
+}
+
+/** List markdown files anywhere beneath a vault folder, recursively, as
+ *  vault-relative paths. */
+export function listVaultMarkdownFiles(folderRel: string, vault?: string): string[] {
+  return listVaultFilesRecursive(folderRel, vault, "md")
+}
+
+/** Metadata for a vault file, as reported by the CLI's `file` command. */
+export interface VaultFileInfo {
+  /** Vault-relative path. */
+  path: string
+  /** File name without extension. */
+  name: string
+  /** File extension without the leading dot. */
+  extension: string
+  /** Size in bytes. */
+  size: number
+  /** Creation time in epoch milliseconds. */
+  created: number
+  /** Last modification time in epoch milliseconds. */
+  modified: number
+}
+
+/** Read a vault file's metadata (size and timestamps) via the Obsidian CLI —
+ *  the CLI-only replacement for `statSync`. Returns null when the file doesn't
+ *  exist or the output cannot be parsed. */
+export function vaultFileInfo(pathRel: string, vault?: string): VaultFileInfo | null {
+  const result = runObsidian(["file", `path=${pathRel}`], vault)
+  if (result.exitCode !== 0) return null
+  const fields = new Map<string, string>()
+  for (const line of result.stdout.split("\n")) {
+    const tab = line.indexOf("\t")
+    if (tab === -1) continue
+    fields.set(line.slice(0, tab).trim(), line.slice(tab + 1).trim())
+  }
+  const path = fields.get("path")
+  if (!path) return null
+  const num = (key: string): number => {
+    const parsed = parseInt(fields.get(key) ?? "", 10)
+    return Number.isNaN(parsed) ? 0 : parsed
+  }
+  return {
+    path,
+    name: fields.get("name") ?? "",
+    extension: fields.get("extension") ?? "",
+    size: num("size"),
+    created: num("created"),
+    modified: num("modified"),
+  }
 }
 
 /** Read a single frontmatter property from a vault note. Returns null on failure or if the property doesn't exist. */
@@ -305,15 +439,10 @@ export async function appendOrCreateCallout(
   project: string,
   source: string,
   journalPath: string,
-  vaultPath: string | null,
   vault?: string,
   fallbackJournalPath?: string,
 ): Promise<void> {
-  let appended = false
-  if (vaultPath) {
-    const fullJournalPath = join(vaultPath, ensureMdExt(journalPath))
-    appended = await appendRevisionToCallout(title, revision, fullJournalPath, journalPath, vault)
-  }
+  const appended = await appendRevisionToCallout(title, revision, journalPath, vault)
   if (!appended) {
     const callout = formatJournalCallout(title, project, source, revision)
     appendToJournal(`\n\n${callout}`, fallbackJournalPath ?? journalPath, vault)

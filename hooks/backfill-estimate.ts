@@ -10,7 +10,13 @@
 
 import { cpus, totalmem } from "node:os"
 import { scanVault } from "./lib/backfill-scan.ts"
-import { formatDuration, formatNumber, getVaultPath, loadConfig, runObsidian } from "./shared.ts"
+import {
+  formatDuration,
+  formatNumber,
+  loadConfig,
+  runObsidian,
+  vaultIsAccessible,
+} from "./shared.ts"
 
 /** Writes cost roughly this multiple of a metadata query round trip
  *  (file create + vault index update vs. an info lookup). */
@@ -41,9 +47,8 @@ function calibrateCliLatencyMs(vault?: string): number {
 
 async function main(): Promise<void> {
   const config = await loadConfig(parseCwd(process.argv.slice(2)))
-  const vaultPath = getVaultPath(config.vault)
-  if (!vaultPath) {
-    console.log(`estimate: cannot resolve vault path (vault=${config.vault ?? "default"})`)
+  if (!vaultIsAccessible(config.vault)) {
+    console.log(`estimate: cannot reach vault (vault=${config.vault ?? "default"})`)
     process.exit(1)
   }
 
@@ -53,7 +58,7 @@ async function main(): Promise<void> {
   const concurrency = Math.max(2, Math.min(8, cores.length - 2))
 
   const scanStart = Date.now()
-  const scan = scanVault(config, vaultPath)
+  const scan = await scanVault(config)
   const scanMs = Date.now() - scanStart
 
   const cliLatencyMs = calibrateCliLatencyMs(config.vault)
@@ -70,7 +75,7 @@ async function main(): Promise<void> {
   console.log(`- Obsidian CLI round trip: ~${cliLatencyMs}ms (median of ${CALIBRATION_SAMPLES})`)
   console.log("")
   console.log("### Vault (plugin-generated content)")
-  console.log(`- Vault: ${config.vault ?? "(default)"} at ${vaultPath}`)
+  console.log(`- Vault: ${config.vault ?? "(default)"} (reached via the Obsidian CLI)`)
   console.log(
     `- Trees: ${[...new Set([config.plan.path, config.journal.path, config.session.path])].join(", ")}`,
   )

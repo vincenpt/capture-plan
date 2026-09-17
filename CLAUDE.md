@@ -26,11 +26,30 @@ No build step — Bun runs TypeScript natively.
 
 ## Architecture
 
-### Vault Mutation Rule
+### Vault Access Rule
 
-All vault mutations (create, delete, move, append, property changes) MUST go through the Obsidian CLI (`runObsidian`). Never use `node:fs` write operations (`writeFileSync`, `Bun.write`, `appendFileSync`, `rmSync`, `unlinkSync`, `renameSync`) on vault paths. Direct reads (`readFileSync`, `existsSync`, `readdirSync`, `statSync`, `Bun.file().text()`) are safe — they don't affect the vault index.
+**All vault access — reads as well as writes — MUST go through the Obsidian CLI.** Never use `node:fs` on a vault path, in either direction. `node:fs` is still correct for local state (`~/.claude` transcripts and plans, `os.tmpdir()` debug logs, temp scaffolding in the e2e harnesses) — just never for the vault.
 
-To replace an existing vault file, use `create` with the `overwrite` flag (see `createVaultNote` in `obsidian.ts`). Do not use move+create+delete — the `move` command triggers Obsidian's auto-link-update, corrupting wikilinks across the vault.
+Two separate reasons, and both matter:
+
+1. **Writes** must go through the CLI to keep Obsidian's index in sync. Use `create` with the `overwrite` flag (see `createVaultNote`). Do not use move+create+delete — `move` triggers Obsidian's auto-link-update, corrupting wikilinks across the vault.
+2. **Reads** must go through the CLI because *the plugin has no way to name a vault path in its own namespace.* The CLI may be a bridge to an Obsidian running elsewhere (a WSL client driving a Windows Obsidian, a container, a remote vault), in which case `vault info=path` returns a path that does not exist for the caller. `getVaultPath()` used to exist and was the source of a long-lived silent-degradation bug — it has been removed, and `hooks/__tests__/vault-cli-only.test.ts` fails if it or `info=path` is reintroduced.
+
+CLI equivalents for the filesystem calls you might reach for:
+
+| Instead of | Use |
+|---|---|
+| `readFileSync` / `Bun.file().text()` | `readVaultNote` (trimmed) or `readVaultNoteRaw` (untrimmed) |
+| `existsSync` (file / dir) | `vaultFileExists` / `vaultFolderExists` |
+| `readdirSync` (immediate children) | `listVaultFiles` / `listVaultFolders` |
+| `readdirSync` (recursive walk) | `listVaultFilesRecursive` / `listVaultMarkdownFiles` / `listVaultFoldersRecursive` — one CLI call returns the whole descendant tree |
+| `statSync` (size, mtime) | `vaultFileInfo` |
+| `writeFileSync` | `createVaultNote` |
+| `getVaultPath() !== null` precondition | `vaultIsAccessible` |
+
+**Use `readVaultNoteRaw` whenever the content will be written back.** `runObsidian` trims its stdout, so the plain `readVaultNote` silently drops a note's trailing newlines — fine for parsing, lossy for a read-modify-write cycle.
+
+The one operation with no CLI equivalent is removing a directory: the CLI deletes files only, so an empty directory shell remains. Assert "no files left under the folder" rather than "folder is gone" (note that `folder path=` *does* still resolve an empty directory).
 
 ### Obsidian CLI Reference
 

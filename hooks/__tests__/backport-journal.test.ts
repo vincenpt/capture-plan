@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -26,6 +26,125 @@ const TEST_CONFIG: Config = {
   vault: "TestVault",
   plan: { path: "Claude/Plans", date_scheme: "calendar" },
   journal: { path: "Claude/Journal", date_scheme: "calendar" },
+  skills: { path: "Claude/Skills", date_scheme: "calendar" },
+  session: { enabled: false, path: "Claude/Sessions" },
+  bases: { enabled: false, path: "Claude/Bases" },
+}
+
+let cliSpy: ReturnType<typeof spyOn>
+
+/**
+ * Mock Bun.spawnSync to simulate the Obsidian CLI against the temp `vaultPath`.
+ * The production code reaches the vault only through the CLI, so the vault
+ * fixtures are served from disk here rather than read directly.
+ */
+function mockObsidianCli(): ReturnType<typeof spyOn> {
+  return spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const ok = (stdout = "") => ({
+      exitCode: 0,
+      success: true,
+      stdout: Buffer.from(stdout),
+      stderr: Buffer.from(""),
+    })
+    const err = (msg = "not found") => ({
+      exitCode: 1,
+      success: false,
+      stdout: Buffer.from(msg),
+      stderr: Buffer.from(""),
+    })
+    const findArg = (prefix: string) =>
+      cmd.find((a: string) => a.startsWith(prefix))?.slice(prefix.length)
+    const command = cmd.find((a: string) => !a.startsWith("obsidian") && !a.startsWith("vault="))
+
+    if (command === "vault") return ok(findArg("info=") === "name" ? "TestVault" : vaultPath)
+
+    // `files` / `folders` return the FULL recursive descendant tree (see docs/obsidian-cli.md)
+    if (command === "files" || command === "folders") {
+      const folderArg = findArg("folder=")
+      if (folderArg === undefined) return err()
+      const extArg = findArg("ext=")
+      const wantDirs = command === "folders"
+      const out: string[] = []
+      const walk = (rel: string): void => {
+        let entries: import("node:fs").Dirent[]
+        try {
+          entries = readdirSync(join(vaultPath, rel), { withFileTypes: true })
+        } catch {
+          return
+        }
+        for (const entry of entries) {
+          const childRel = `${rel}/${entry.name}`
+          if (entry.isDirectory()) {
+            if (wantDirs) out.push(childRel)
+            walk(childRel)
+          } else if (!wantDirs && (!extArg || entry.name.endsWith(`.${extArg}`))) {
+            out.push(childRel)
+          }
+        }
+      }
+      walk(folderArg)
+      return ok(out.join("\n"))
+    }
+
+    if (command === "read") {
+      const pathArg = findArg("path=")
+      if (!pathArg) return err()
+      try {
+        return ok(readFileSync(join(vaultPath, pathArg), "utf8"))
+      } catch {
+        return err(`Error: File "${pathArg}" not found.`)
+      }
+    }
+
+    if (command === "property:read") {
+      const pathArg = findArg("path=")
+      const name = findArg("name=")
+      if (!pathArg || !name) return err()
+      try {
+        const content = readFileSync(join(vaultPath, pathArg), "utf8")
+        const fm = content.match(/^---\n([\s\S]*?)\n---/)
+        const hit = fm?.[1].match(new RegExp(`^${name}:\\s*(.+)$`, "m"))
+        return ok(hit ? hit[1].trim() : "")
+      } catch {
+        return err()
+      }
+    }
+
+    if (command === "file") {
+      const pathArg = findArg("path=")
+      if (!pathArg) return err()
+      try {
+        statSync(join(vaultPath, pathArg))
+        return ok(`path\t${pathArg}`)
+      } catch {
+        return err(`Error: File "${pathArg}" not found.`)
+      }
+    }
+
+    if (command === "create") {
+      const pathArg = findArg("path=")
+      if (pathArg) {
+        const abs = join(vaultPath, pathArg.endsWith(".md") ? pathArg : `${pathArg}.md`)
+        mkdirSync(join(abs, ".."), { recursive: true })
+        writeFileSync(abs, findArg("content=") ?? "")
+      }
+      return ok()
+    }
+
+    if (command === "delete") {
+      const pathArg = findArg("path=")
+      if (pathArg) {
+        try {
+          rmSync(join(vaultPath, pathArg), { recursive: true })
+        } catch {
+          /* ignore */
+        }
+      }
+      return ok()
+    }
+
+    return ok()
+  }) as typeof Bun.spawnSync)
 }
 
 function makePlanFile(slug: string, content: string): string {
@@ -85,10 +204,12 @@ beforeEach(() => {
   mkdirSync(projectsDir, { recursive: true })
   _setPlansDirForTest(plansDir)
   _setProjectsDirForTest(projectsDir)
+  cliSpy = mockObsidianCli()
 })
 
 afterEach(() => {
-  Bun.spawnSync(["rm", "-rf", tempDir])
+  cliSpy?.mockRestore()
+  rmSync(tempDir, { recursive: true, force: true })
 })
 
 // ---- parseArgs ----
@@ -214,12 +335,12 @@ describe("getImportedSlugs", () => {
       sourceSlug: "fuzzy-llama",
     })
 
-    const imported = getImportedSlugs(vaultPath, "Claude/Plans")
+    const imported = getImportedSlugs("Claude/Plans", "TestVault")
     expect(imported.has("fuzzy-llama")).toBe(true)
   })
 
   it("returns empty set for missing vault dir", () => {
-    const imported = getImportedSlugs(vaultPath, "Claude/Plans")
+    const imported = getImportedSlugs("Claude/Plans", "TestVault")
     expect(imported.size).toBe(0)
   })
 
@@ -232,7 +353,7 @@ describe("getImportedSlugs", () => {
       title: "Old Plan",
     })
 
-    const imported = getImportedSlugs(vaultPath, "Claude/Plans")
+    const imported = getImportedSlugs("Claude/Plans", "TestVault")
     expect(imported.size).toBe(0)
   })
 
@@ -254,7 +375,7 @@ describe("getImportedSlugs", () => {
       sourceSlug: "slug-b",
     })
 
-    const imported = getImportedSlugs(vaultPath, "Claude/Plans")
+    const imported = getImportedSlugs("Claude/Plans", "TestVault")
     expect(imported.has("slug-a")).toBe(true)
     expect(imported.has("slug-b")).toBe(true)
   })
@@ -266,7 +387,7 @@ describe("discoverPlans", () => {
   it("discovers .md files from plans dir", () => {
     makePlanFile("fuzzy-llama", "# My Cool Plan\n\nDo stuff.")
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans).toHaveLength(1)
     expect(plans[0].sourceSlug).toBe("fuzzy-llama")
     expect(plans[0].title).toBe("My Cool Plan")
@@ -277,7 +398,7 @@ describe("discoverPlans", () => {
     makePlanFile("fuzzy-llama", "# Main Plan\n\nContent.")
     makePlanFile("fuzzy-llama-agent-abc123def", "# Agent Sub-Plan\n\nSub content.")
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans).toHaveLength(1)
     expect(plans[0].sourceSlug).toBe("fuzzy-llama")
   })
@@ -288,7 +409,7 @@ describe("discoverPlans", () => {
       { slug: "fuzzy-llama", cwd: "/Users/k/src/myproject" },
     ])
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans[0].projectCwd).toBe("/Users/k/src/myproject")
     expect(plans[0].projectLabel).toBe("src/myproject")
   })
@@ -304,12 +425,12 @@ describe("discoverPlans", () => {
       sourceSlug: "fuzzy-llama",
     })
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans[0].isImported).toBe(true)
   })
 
   it("returns empty for empty plans dir", () => {
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans).toEqual([])
   })
 
@@ -318,7 +439,7 @@ describe("discoverPlans", () => {
     writeFileSync(join(plansDir, "data.json"), "{}")
     makePlanFile("real-plan", "# Real Plan\n\nContent.")
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans).toHaveLength(1)
     expect(plans[0].sourceSlug).toBe("real-plan")
   })
@@ -328,7 +449,7 @@ describe("discoverPlans", () => {
     makePlanFile("aaa-first", "# AAA First\n\nContent.")
     makePlanFile("zzz-second", "# ZZZ Second\n\nContent.")
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans).toHaveLength(2)
     // Same date (created at almost the same time), sorted by slug
     expect(plans[0].sourceSlug).toBe("aaa-first")
@@ -338,7 +459,7 @@ describe("discoverPlans", () => {
   it("sets projectLabel to 'unknown' when no session match", () => {
     makePlanFile("orphan-plan", "# Orphan\n\nNo session.")
 
-    const plans = discoverPlans(vaultPath, "Claude/Plans")
+    const plans = discoverPlans("Claude/Plans", "TestVault")
     expect(plans[0].projectLabel).toBe("unknown")
     expect(plans[0].projectCwd).toBe("")
   })
@@ -490,7 +611,7 @@ describe("backportPlans", () => {
       },
     ]
 
-    const result = await backportPlans(plans, vaultPath, TEST_CONFIG, {
+    const result = await backportPlans(plans, TEST_CONFIG, {
       dryRun: true,
       skipSummarize: true,
     })
@@ -519,7 +640,7 @@ describe("backportPlans", () => {
       },
     ]
 
-    const result = await backportPlans(plans, vaultPath, TEST_CONFIG, {
+    const result = await backportPlans(plans, TEST_CONFIG, {
       dryRun: true,
       skipSummarize: true,
     })
@@ -559,7 +680,7 @@ describe("backportPlans", () => {
       },
     ]
 
-    const result = await backportPlans(plans, vaultPath, TEST_CONFIG, {
+    const result = await backportPlans(plans, TEST_CONFIG, {
       dryRun: true,
       skipSummarize: true,
     })
@@ -586,7 +707,7 @@ describe("backportPlans", () => {
       },
     ]
 
-    const result = await backportPlans(plans, vaultPath, TEST_CONFIG, {
+    const result = await backportPlans(plans, TEST_CONFIG, {
       dryRun: true,
       skipSummarize: true,
     })
@@ -613,7 +734,7 @@ describe("backportPlans", () => {
       },
     ]
 
-    const result = await backportPlans(plans, vaultPath, TEST_CONFIG, {
+    const result = await backportPlans(plans, TEST_CONFIG, {
       dryRun: true,
       skipSummarize: true,
     })

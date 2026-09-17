@@ -5,7 +5,7 @@
 // Uses real Obsidian CLI and vault; verifies no errant files or data loss.
 
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { loadConfig } from "./lib/config.ts"
 import { DATE_SCHEMES, type DateScheme } from "./lib/dates.ts"
@@ -15,7 +15,14 @@ import {
   executeMoves,
   type MoveEntry,
 } from "./lib/migration.ts"
-import { getVaultPath } from "./lib/obsidian.ts"
+import {
+  listVaultFilesRecursive,
+  listVaultFoldersRecursive,
+  readVaultNoteRaw,
+  vaultFileExists,
+  vaultFolderExists,
+  vaultIsAccessible,
+} from "./lib/obsidian.ts"
 
 type PathType = "plan" | "journal"
 
@@ -83,43 +90,32 @@ function parseArgs(argv: string[]): Args {
   }
 }
 
-function md5File(path: string): string {
-  const content = readFileSync(path)
+/** Hash a vault note's content as read through the Obsidian CLI. Snapshots taken
+ *  before and after a migration are both produced this way, so the hashes stay
+ *  comparable even though they cover CLI-read content rather than raw disk bytes. */
+function md5Note(relPath: string, vault?: string): string {
+  const content = readVaultNoteRaw(relPath, vault) ?? ""
   return createHash("md5").update(content).digest("hex")
 }
 
-function walkFiles(basePath: string, prefix = ""): FileSnapshot[] {
-  const snapshots: FileSnapshot[] = []
-  try {
-    for (const entry of readdirSync(basePath, { withFileTypes: true })) {
-      const fullPath = join(basePath, entry.name)
-      const relPath = prefix ? `${prefix}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        snapshots.push(...walkFiles(fullPath, relPath))
-      } else if (entry.isFile()) {
-        snapshots.push({ path: relPath, hash: md5File(fullPath), size: statSync(fullPath).size })
-      }
+/** Snapshot every file beneath a vault folder, with paths relative to that folder.
+ *  One recursive CLI listing replaces the directory walk. */
+function walkFiles(baseRel: string, vault?: string): FileSnapshot[] {
+  const prefixLen = `${baseRel}/`.length
+  return listVaultFilesRecursive(baseRel, vault).map((full) => {
+    const content = readVaultNoteRaw(full, vault) ?? ""
+    return {
+      path: full.slice(prefixLen),
+      hash: createHash("md5").update(content).digest("hex"),
+      size: Buffer.byteLength(content),
     }
-  } catch {
-    /* directory doesn't exist */
-  }
-  return snapshots
+  })
 }
 
-function walkDirs(basePath: string, prefix = ""): string[] {
-  const dirs: string[] = []
-  try {
-    for (const entry of readdirSync(basePath, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name
-        dirs.push(relPath)
-        dirs.push(...walkDirs(join(basePath, entry.name), relPath))
-      }
-    }
-  } catch {
-    /* directory doesn't exist */
-  }
-  return dirs
+/** List every folder beneath a vault folder, with paths relative to that folder. */
+function walkDirs(baseRel: string, vault?: string): string[] {
+  const prefixLen = `${baseRel}/`.length
+  return listVaultFoldersRecursive(baseRel, vault).map((full) => full.slice(prefixLen))
 }
 
 function compareSnapshots(
@@ -181,17 +177,17 @@ async function main(): Promise<void> {
   const baseRel = pathConfig.path
   record("preflight", "config loaded", true, `${pathType}=${baseRel} (${pathConfig.date_scheme})`)
 
-  const vaultPath = getVaultPath(config.vault)
-  record("preflight", "vault accessible", vaultPath !== null, vaultPath ?? "null")
-  if (!vaultPath) {
-    console.log("\nFatal: cannot resolve vault path.")
+  const vaultOk = vaultIsAccessible(config.vault)
+  record("preflight", "vault accessible", vaultOk, vaultOk ? "reachable via CLI" : "not reachable")
+  if (!vaultOk) {
+    console.log("\nFatal: cannot reach the vault.")
     process.exit(1)
   }
 
-  const basePath = join(vaultPath, baseRel)
-  record("preflight", `${pathType} dir exists`, existsSync(basePath))
-  if (!existsSync(basePath)) {
-    console.log(`\nFatal: ${pathType} directory not found at ${basePath}`)
+  const baseExists = vaultFolderExists(baseRel, config.vault)
+  record("preflight", `${pathType} dir exists`, baseExists)
+  if (!baseExists) {
+    console.log(`\nFatal: ${pathType} directory not found at ${baseRel}`)
     process.exit(1)
   }
 
@@ -214,8 +210,8 @@ async function main(): Promise<void> {
   // ---- Phase 1: Snapshot ----
   console.log("Snapshot")
 
-  const beforeFiles = walkFiles(basePath)
-  const beforeDirs = walkDirs(basePath)
+  const beforeFiles = walkFiles(baseRel, config.vault)
+  const beforeDirs = walkDirs(baseRel, config.vault)
   record("snapshot", "files inventoried", beforeFiles.length > 0, `${beforeFiles.length} files`)
   record("snapshot", "dirs inventoried", true, `${beforeDirs.length} directories`)
 
@@ -276,13 +272,13 @@ async function main(): Promise<void> {
     }
     const moveLocal = stripBase(move.from, baseRel)
     const suffix = orig.path === moveLocal ? "" : orig.path.slice(moveLocal.length)
-    const targetAbs = join(vaultPath, move.to) + suffix
-    if (!existsSync(targetAbs)) {
+    const targetRel = move.to + suffix
+    if (!vaultFileExists(targetRel, config.vault)) {
       record("forward", `${stripBase(move.to, baseRel)}${suffix} exists`, false, "missing")
       allForwardOk = false
       continue
     }
-    const hash = md5File(targetAbs)
+    const hash = md5Note(targetRel, config.vault)
     if (hash !== orig.hash) {
       record(
         "forward",
@@ -298,7 +294,7 @@ async function main(): Promise<void> {
   // Verify old files are gone
   let allOldGone = true
   for (const orig of migratableFiles) {
-    if (existsSync(join(basePath, orig.path))) {
+    if (vaultFileExists(`${baseRel}/${orig.path}`, config.vault)) {
       record("forward", `${orig.path} removed`, false, "still exists")
       allOldGone = false
     }
@@ -308,11 +304,11 @@ async function main(): Promise<void> {
   // Verify stationary files untouched
   let allStationaryOk = true
   for (const f of stationaryFiles) {
-    const fullPath = join(basePath, f.path)
-    if (!existsSync(fullPath)) {
+    const fullRel = `${baseRel}/${f.path}`
+    if (!vaultFileExists(fullRel, config.vault)) {
       record("forward", `stationary ${f.path} exists`, false, "missing")
       allStationaryOk = false
-    } else if (md5File(fullPath) !== f.hash) {
+    } else if (md5Note(fullRel, config.vault) !== f.hash) {
       record("forward", `stationary ${f.path} hash`, false, "changed")
       allStationaryOk = false
     }
@@ -320,7 +316,7 @@ async function main(): Promise<void> {
   record("forward", "all stationary files unchanged", allStationaryOk)
 
   // Check total file count — should be identical
-  const afterForwardFiles = walkFiles(basePath)
+  const afterForwardFiles = walkFiles(baseRel, config.vault)
   record(
     "forward",
     "no errant files",
@@ -361,12 +357,12 @@ async function main(): Promise<void> {
   // Verify all original files restored with correct hashes
   let allRestoredOk = true
   for (const orig of migratableFiles) {
-    const fullPath = join(basePath, orig.path)
-    if (!existsSync(fullPath)) {
+    const fullRel = `${baseRel}/${orig.path}`
+    if (!vaultFileExists(fullRel, config.vault)) {
       record("reverse", `${orig.path} restored`, false, "missing")
       allRestoredOk = false
     } else {
-      const hash = md5File(fullPath)
+      const hash = md5Note(fullRel, config.vault)
       if (hash !== orig.hash) {
         record("reverse", `${orig.path} hash`, false, `expected ${orig.hash}, got ${hash}`)
         allRestoredOk = false
@@ -378,8 +374,7 @@ async function main(): Promise<void> {
   // Verify forward-target files are gone
   let allForwardGone = true
   for (const move of forwardMoves) {
-    const targetAbs = join(vaultPath, move.to)
-    if (existsSync(targetAbs)) {
+    if (vaultFileExists(move.to, config.vault)) {
       record("reverse", `${toScheme} ${stripBase(move.to, baseRel)} removed`, false, "still exists")
       allForwardGone = false
     }
@@ -389,11 +384,11 @@ async function main(): Promise<void> {
   // Verify stationary files still untouched
   let stationaryStillOk = true
   for (const f of stationaryFiles) {
-    const fullPath = join(basePath, f.path)
-    if (!existsSync(fullPath)) {
+    const fullRel = `${baseRel}/${f.path}`
+    if (!vaultFileExists(fullRel, config.vault)) {
       record("reverse", `stationary ${f.path} exists`, false, "missing")
       stationaryStillOk = false
-    } else if (md5File(fullPath) !== f.hash) {
+    } else if (md5Note(fullRel, config.vault) !== f.hash) {
       record("reverse", `stationary ${f.path} hash`, false, "changed")
       stationaryStillOk = false
     }
@@ -405,8 +400,8 @@ async function main(): Promise<void> {
   // ---- Phase 4: Final integrity comparison ----
   console.log("Integrity")
 
-  const afterFiles = walkFiles(basePath)
-  const afterDirs = walkDirs(basePath)
+  const afterFiles = walkFiles(baseRel, config.vault)
+  const afterDirs = walkDirs(baseRel, config.vault)
 
   record(
     "integrity",

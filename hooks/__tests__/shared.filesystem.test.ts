@@ -436,11 +436,31 @@ describe("appendRevisionToCallout", () => {
     return contentArg.slice("content=".length).replace(/\\n/g, "\n")
   }
 
+  /** Mock the Obsidian CLI: `read` returns `journalContent` (or an error when null),
+   *  every other command succeeds. Returns the recorded argv of each invocation. */
+  function mockCli(journalContent: string | null): { calls: string[][]; restore: () => void } {
+    const calls: string[][] = []
+    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+      calls.push([...cmd])
+      const isRead = cmd.includes("read")
+      const stdout =
+        isRead && journalContent === null
+          ? 'Error: File "journal.md" not found.'
+          : isRead
+            ? journalContent
+            : ""
+      return {
+        exitCode: 0,
+        success: true,
+        stdout: Buffer.from(stdout ?? ""),
+        stderr: Buffer.from(""),
+      }
+    }) as typeof Bun.spawnSync)
+    return { calls, restore: () => spy.mockRestore() }
+  }
+
   it("inserts a revision after the last callout line in the matching block", async () => {
-    const journalFile = join(tempDir, "journal.md")
-    await Bun.write(
-      journalFile,
-      `> [!plan]+ My Plan
+    const journalContent = `> [!plan]+ My Plan
 > \`project\` \u00b7 \`plan-mode\`
 >
 > - **10:30 AM** [[path|plan]] \`opus-4(200k)\`
@@ -452,26 +472,15 @@ describe("appendRevisionToCallout", () => {
 >
 > - **11:00 AM** [[path|plan]] \`opus-4(200k)\`
 >   Other entry.
-`,
-    )
+`
 
     const revision = `> - **2:00 PM** [[new|done]] \`opus-4(200k)\`
 >   New revision.
 >   #tag2`
 
-    const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
-      calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
-
-    const result = await shared.appendRevisionToCallout(
-      "My Plan",
-      revision,
-      journalFile,
-      JOURNAL_REL,
-    )
-    spy.mockRestore()
+    const { calls, restore } = mockCli(journalContent)
+    const result = await shared.appendRevisionToCallout("My Plan", revision, JOURNAL_REL)
+    restore()
     expect(result).toBe(true)
 
     // Verify CLI was called with create + overwrite
@@ -488,56 +497,43 @@ describe("appendRevisionToCallout", () => {
   })
 
   it("returns false when callout header not found", async () => {
-    const journalFile = join(tempDir, "journal.md")
-    await Bun.write(journalFile, "## Other Content\n\nSome text\n")
-
+    const { restore } = mockCli("## Other Content\n\nSome text\n")
     const result = await shared.appendRevisionToCallout(
       "Missing Plan",
       "> - **2:00 PM** [[p|plan]]",
-      journalFile,
       JOURNAL_REL,
     )
+    restore()
     expect(result).toBe(false)
   })
 
-  it("returns false when file does not exist", async () => {
+  it("returns false when the note does not exist", async () => {
+    const { calls, restore } = mockCli(null)
     const result = await shared.appendRevisionToCallout(
       "My Plan",
       "> - **2:00 PM** [[p|plan]]",
-      join(tempDir, "nonexistent.md"),
       JOURNAL_REL,
     )
+    restore()
     expect(result).toBe(false)
+    // No write must be attempted when the read failed
+    expect(calls.some((c) => c.includes("create"))).toBe(false)
   })
 
   it("handles callout at end of file", async () => {
-    const journalFile = join(tempDir, "journal.md")
-    await Bun.write(
-      journalFile,
-      `> [!plan]+ My Plan
+    const journalContent = `> [!plan]+ My Plan
 > \`project\` \u00b7 \`plan-mode\`
 >
 > - **10:30 AM** [[path|plan]] \`opus-4(200k)\`
 >   First entry.
-`,
-    )
+`
 
     const revision = `> - **2:00 PM** [[new|done]] \`opus-4(200k)\`
 >   Second entry.`
 
-    const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
-      calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
-
-    const result = await shared.appendRevisionToCallout(
-      "My Plan",
-      revision,
-      journalFile,
-      JOURNAL_REL,
-    )
-    spy.mockRestore()
+    const { calls, restore } = mockCli(journalContent)
+    const result = await shared.appendRevisionToCallout("My Plan", revision, JOURNAL_REL)
+    restore()
     expect(result).toBe(true)
 
     const content = extractCreateContent(calls)
@@ -546,34 +542,20 @@ describe("appendRevisionToCallout", () => {
   })
 
   it("inserts revision after multi-line callout content", async () => {
-    const journalFile = join(tempDir, "journal.md")
-    await Bun.write(
-      journalFile,
-      `> [!plan]+ My Plan
+    const journalContent = `> [!plan]+ My Plan
 > \`project\` \u00b7 \`plan-mode\`
 >
 > - **10:30 AM** [[path|plan]] \`opus-4(200k)\`
 >   Only entry.
 >   #tag1 #tag2
-`,
-    )
+`
 
     const revision = `> - **2:00 PM** [[new|done]] \`opus-4(200k)\`
 >   New entry.`
 
-    const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
-      calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
-
-    const result = await shared.appendRevisionToCallout(
-      "My Plan",
-      revision,
-      journalFile,
-      JOURNAL_REL,
-    )
-    spy.mockRestore()
+    const { calls, restore } = mockCli(journalContent)
+    const result = await shared.appendRevisionToCallout("My Plan", revision, JOURNAL_REL)
+    restore()
     expect(result).toBe(true)
 
     const content = extractCreateContent(calls)

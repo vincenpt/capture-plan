@@ -2,7 +2,7 @@
 // backport-journal.ts — Import plans from Claude Code's plans dir into Obsidian vault + journal
 // CLI script (not a hook). Run via: bun hooks/backport-journal.ts [options]
 
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import {
   appendOrCreateCallout,
@@ -18,20 +18,19 @@ import {
   getPlanDatePath,
   getProjectLabel,
   getProjectName,
-  getVaultPath,
   isDir,
-  isFlatDateDir,
   isPlanDir,
-  isYearDir,
+  listVaultMarkdownFiles,
   loadConfig,
   nextCounter,
   padCounter,
-  parsePlanFrontmatter,
+  readVaultProperty,
   safeReaddir,
   stripTitleLine,
   summarizeWithClaude,
   toSlug,
   updateJournalFrontmatter,
+  vaultIsAccessible,
 } from "./shared.ts"
 
 /** Metadata for a plan file discovered in `<config-dir>/plans/`, including import status. */
@@ -134,62 +133,30 @@ export function buildSlugProjectMap(): Map<string, string> {
   return map
 }
 
-/** Recursively find all NNN-slug plan directories under a given path, regardless of date scheme. */
-function findPlanDirs(dirPath: string, depth: number, acc: string[] = []): string[] {
-  if (depth > 4) return acc
-  for (const entry of safeReaddir(dirPath)) {
-    const fullPath = join(dirPath, entry)
-    if (!isDir(fullPath)) continue
-    if (isPlanDir(entry)) {
-      acc.push(fullPath)
-    } else {
-      findPlanDirs(fullPath, depth + 1, acc)
-    }
-  }
-  return acc
-}
-
-/** Extract source_slug from plan.md files in the given plan directories. */
-function collectSlugsFromPlanDirs(planDirs: string[], imported: Set<string>): void {
-  for (const planDirPath of planDirs) {
-    const planFile = join(planDirPath, "plan.md")
-    try {
-      const content = readFileSync(planFile, "utf-8")
-      const fm = parsePlanFrontmatter(content)
-      if (fm.source_slug) imported.add(fm.source_slug)
-    } catch {
-      /* skip */
-    }
-  }
-}
-
-/** Scan existing vault plan notes to collect source_slug values, used to deduplicate imports. */
-export function getImportedSlugs(vaultPath: string, planPathRelative: string): Set<string> {
+/** Scan existing vault plan notes to collect source_slug values, used to deduplicate
+ *  imports. One recursive CLI listing finds every `plan.md` under the plan root,
+ *  regardless of date scheme; each one's `source_slug` is then read as a property.
+ *
+ *  A bulk `search:context` over the tree would need only a single round trip, but it
+ *  depends on Obsidian's search index being current. A missed hit here silently
+ *  re-imports an already-imported plan, so the per-note property reads are preferred. */
+export function getImportedSlugs(planPathRelative: string, vault?: string): Set<string> {
   const imported = new Set<string>()
-  const basePath = join(vaultPath, planPathRelative)
-  if (!existsSync(basePath)) return imported
-
-  for (const entry of safeReaddir(basePath)) {
-    const entryPath = join(basePath, entry)
-    if (!isDir(entryPath)) continue
-
-    // Flat scheme: yyyy-mm-dd directories directly under base path
-    if (isFlatDateDir(entry)) {
-      collectSlugsFromPlanDirs(findPlanDirs(entryPath, 0), imported)
-      continue
-    }
-
-    // Other schemes: year directories containing date subdirs
-    if (!isYearDir(entry)) continue
-    collectSlugsFromPlanDirs(findPlanDirs(entryPath, 0), imported)
+  for (const relPath of listVaultMarkdownFiles(planPathRelative, vault)) {
+    if (!relPath.endsWith("/plan.md")) continue
+    // Require an NNN-slug parent so unrelated notes never cost a round trip.
+    const planDirName = relPath.split("/").at(-2)
+    if (!planDirName || !isPlanDir(planDirName)) continue
+    const slug = readVaultProperty(relPath, "source_slug", vault)
+    if (slug) imported.add(slug.trim())
   }
   return imported
 }
 
 /** Discover all plan files in `<config-dir>/plans/`, resolving their project and import status. */
-export function discoverPlans(vaultPath: string, planPathRelative: string): PlanInfo[] {
+export function discoverPlans(planPathRelative: string, vault?: string): PlanInfo[] {
   const slugProjectMap = buildSlugProjectMap()
-  const importedSlugs = getImportedSlugs(vaultPath, planPathRelative)
+  const importedSlugs = getImportedSlugs(planPathRelative, vault)
 
   const plans: PlanInfo[] = []
   for (const file of safeReaddir(PLANS_DIR)) {
@@ -273,7 +240,6 @@ function fallbackSummary(content: string): string {
 /** Import selected plans into the Obsidian vault, creating notes and journal entries. Skips already-imported plans. */
 export async function backportPlans(
   plans: PlanInfo[],
-  vaultPath: string,
   config: Config,
   options: { dryRun: boolean; skipSummarize: boolean },
 ): Promise<BackportResult> {
@@ -352,7 +318,6 @@ ${stripTitleLine(content)}
           project,
           "plan-mode",
           journalPath,
-          vaultPath,
           config.vault,
         )
 
@@ -387,16 +352,15 @@ ${stripTitleLine(content)}
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   const config = await loadConfig(args.cwd)
-  const vaultPath = getVaultPath(config.vault)
 
-  if (!vaultPath) {
+  if (!vaultIsAccessible(config.vault)) {
     console.error(
-      JSON.stringify({ error: "Cannot resolve vault path. Check your capture-plan.toml config." }),
+      JSON.stringify({ error: "Cannot reach the vault. Check your capture-plan.toml config." }),
     )
     process.exit(1)
   }
 
-  const plans = discoverPlans(vaultPath, config.plan.path)
+  const plans = discoverPlans(config.plan.path, config.vault)
 
   if (args.list) {
     const filtered = filterPlans(plans, args)
@@ -414,7 +378,7 @@ async function main(): Promise<void> {
   }
 
   const selected = filterPlans(plans, args)
-  const result = await backportPlans(selected, vaultPath, config, {
+  const result = await backportPlans(selected, config, {
     dryRun: args.dryRun,
     skipSummarize: args.skipSummarize,
   })

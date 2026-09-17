@@ -2,8 +2,6 @@
 // rewrite-journal.ts — Rewrite a day's journal from existing plan/summary/activity notes
 // CLI script (not a hook). Run via: bun hooks/rewrite-journal.ts [options]
 
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
 import type { DateScheme } from "./lib/dates.ts"
 import { parseDateFromPath } from "./lib/migration.ts"
 import { DONE_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, SKILL_SYSTEM_PROMPT } from "./lib/prompts.ts"
@@ -19,17 +17,19 @@ import {
   getDatePartsFor,
   getDayName,
   getJournalPathForDate,
-  getVaultPath,
-  isDir,
   isFlatDateDir,
   isPlanDir,
   isYearDir,
+  listVaultFolders,
+  listVaultFoldersRecursive,
   loadConfig,
   parsePlanFrontmatter,
+  readVaultNote,
   runObsidian,
-  safeReaddir,
   summarizeWithClaude,
   updateJournalFrontmatter,
+  vaultFileExists,
+  vaultIsAccessible,
 } from "./shared.ts"
 
 /** Metadata for a day that has plan directories in the vault. */
@@ -79,14 +79,10 @@ export function parseArgs(argv: string[]): CliArgs {
 }
 
 /** Find all NNN-slug plan directories directly inside a date directory. */
-function findPlanDirsIn(dateDirPath: string): string[] {
-  const results: string[] = []
-  for (const entry of safeReaddir(dateDirPath)) {
-    if (isPlanDir(entry) && isDir(join(dateDirPath, entry))) {
-      results.push(entry)
-    }
-  }
-  return results.sort()
+function findPlanDirsIn(dateDirRel: string, vault?: string): string[] {
+  return listVaultFolders(dateDirRel, vault)
+    .filter((entry) => isPlanDir(entry))
+    .sort()
 }
 
 /** Derive a date string and Date from path segments relative to the plan root, using the configured scheme. */
@@ -107,61 +103,46 @@ function dateFromPlanPath(
   return { date: parsed, dateKey: parts.dateKey }
 }
 
-/** Walk the vault's plan directory tree and collect date paths that contain plan dirs. */
+/** Walk the vault's plan directory tree and collect date paths that contain plan dirs.
+ *  A single recursive CLI folder listing is filtered by depth per date scheme, rather
+ *  than walking the tree level by level. */
 function collectDateDirs(
   planRoot: string,
   scheme: DateScheme,
-): Array<{ pathParts: string[]; fullPath: string }> {
-  const results: Array<{ pathParts: string[]; fullPath: string }> = []
+  vault?: string,
+): Array<{ pathParts: string[]; relPath: string }> {
+  // Depth of a date directory below the plan root, per scheme:
+  //   flat:     yyyy-mm-dd                 -> 1
+  //   compact:  YYYY/MM-DD                 -> 2
+  //   calendar: YYYY/MM-Month/DD-Day       -> 3
+  //   monthly:  YYYY/MM-Month/DD           -> 3
+  const dateDepth = scheme === "flat" ? 1 : scheme === "compact" ? 2 : 3
+  const prefixLen = `${planRoot}/`.length
 
-  if (scheme === "flat") {
-    for (const entry of safeReaddir(planRoot)) {
-      if (!isFlatDateDir(entry)) continue
-      const fullPath = join(planRoot, entry)
-      if (!isDir(fullPath)) continue
-      results.push({ pathParts: [entry], fullPath })
+  const results: Array<{ pathParts: string[]; relPath: string }> = []
+  for (const relPath of listVaultFoldersRecursive(planRoot, vault)) {
+    const pathParts = relPath.slice(prefixLen).split("/")
+    if (pathParts.length !== dateDepth) continue
+    if (scheme === "flat") {
+      if (!isFlatDateDir(pathParts[0])) continue
+    } else if (!isYearDir(pathParts[0])) {
+      continue
     }
-    return results
+    results.push({ pathParts, relPath })
   }
-
-  // Year-based schemes: calendar, compact, monthly
-  for (const yearEntry of safeReaddir(planRoot)) {
-    if (!isYearDir(yearEntry)) continue
-    const yearPath = join(planRoot, yearEntry)
-    if (!isDir(yearPath)) continue
-
-    for (const dateEntry of safeReaddir(yearPath)) {
-      const datePath = join(yearPath, dateEntry)
-      if (!isDir(datePath)) continue
-
-      if (scheme === "compact") {
-        // compact: YYYY/MM-DD/NNN-slug
-        results.push({ pathParts: [yearEntry, dateEntry], fullPath: datePath })
-      } else {
-        // calendar: YYYY/MM-Month/DD-Day/NNN-slug
-        // monthly: YYYY/MM-Month/DD/NNN-slug
-        for (const dayEntry of safeReaddir(datePath)) {
-          const dayPath = join(datePath, dayEntry)
-          if (!isDir(dayPath)) continue
-          results.push({ pathParts: [yearEntry, dateEntry, dayEntry], fullPath: dayPath })
-        }
-      }
-    }
-  }
-
   return results
 }
 
 /** Discover all days in the vault that have plan directories. */
-export function discoverDays(vaultPath: string, config: Config): DayInfo[] {
-  const planRoot = join(vaultPath, config.plan.path)
+export function discoverDays(config: Config): DayInfo[] {
+  const planRoot = config.plan.path
   const scheme = config.plan.date_scheme
-  const dateDirs = collectDateDirs(planRoot, scheme)
+  const dateDirs = collectDateDirs(planRoot, scheme, config.vault)
 
   const dayMap = new Map<string, DayInfo>()
 
-  for (const { pathParts, fullPath } of dateDirs) {
-    const planDirs = findPlanDirsIn(fullPath)
+  for (const { pathParts, relPath } of dateDirs) {
+    const planDirs = findPlanDirsIn(relPath, config.vault)
     if (planDirs.length === 0) continue
 
     const parsed = dateFromPlanPath(scheme, pathParts)
@@ -171,16 +152,15 @@ export function discoverDays(vaultPath: string, config: Config): DayInfo[] {
     if (existing) {
       existing.planCount += planDirs.length
     } else {
-      const journalPath = getJournalPathForDate(config, parsed.date)
-      const journalFullPath = join(vaultPath, ensureMdExt(journalPath))
-      const backupPath = journalFullPath.replace(/\.md$/, ".bak.md")
+      const journalPathWithExt = ensureMdExt(getJournalPathForDate(config, parsed.date))
+      const backupVaultPath = journalPathWithExt.replace(/\.md$/, ".bak.md")
 
       dayMap.set(parsed.dateKey, {
         date: parsed.dateKey,
         dayName: getDayName(parsed.date),
         planCount: planDirs.length,
-        hasJournal: existsSync(journalFullPath),
-        hasBackup: existsSync(backupPath),
+        hasJournal: vaultFileExists(journalPathWithExt, config.vault),
+        hasBackup: vaultFileExists(backupVaultPath, config.vault),
       })
     }
   }
@@ -285,7 +265,6 @@ async function runWithConcurrency<T, R>(
 /** Rewrite the journal for a specific day from existing vault plan/summary/activity notes. */
 export async function rewriteJournal(
   dateStr: string,
-  vaultPath: string,
   config: Config,
   options: { dryRun: boolean; skipSummarize: boolean },
 ): Promise<RewriteResult> {
@@ -300,13 +279,11 @@ export async function rewriteJournal(
   const date = new Date(`${dateStr}T12:00:00`)
   const dateParts = getDatePartsFor(date)
   const planDatePath = formatDatePath(config.plan.date_scheme, dateParts)
-  const planDateDir = join(vaultPath, config.plan.path, planDatePath)
+  const planDateDirRel = `${config.plan.path}/${planDatePath}`
   const journalPath = getJournalPathForDate(config, date)
-  const journalFullPath = join(vaultPath, ensureMdExt(journalPath))
-  const backupPath = journalFullPath.replace(/\.md$/, ".bak.md")
 
   // Find plan directories for this day
-  const planDirNames = findPlanDirsIn(planDateDir)
+  const planDirNames = findPlanDirsIn(planDateDirRel, config.vault)
   if (planDirNames.length === 0) {
     result.errors.push(`No plan directories found in ${planDatePath}`)
     return result
@@ -317,14 +294,15 @@ export async function rewriteJournal(
   // to generate numbered duplicates (e.g. "04-Saturday 1.md").
   const journalPathWithExt = ensureMdExt(journalPath)
   const backupVaultPath = journalPathWithExt.replace(/\.md$/, ".bak.md")
-  if (existsSync(journalFullPath) && !options.dryRun) {
+  const journalExists = vaultFileExists(journalPathWithExt, config.vault)
+  if (journalExists && !options.dryRun) {
     // Remove any prior backup so move doesn't fail
-    if (existsSync(backupPath)) {
+    if (vaultFileExists(backupVaultPath, config.vault)) {
       runObsidian(["delete", `path=${backupVaultPath}`], config.vault)
     }
     runObsidian(["move", `path=${journalPathWithExt}`, `to=${backupVaultPath}`], config.vault)
     result.backedUp = true
-  } else if (existsSync(journalFullPath)) {
+  } else if (journalExists) {
     result.backedUp = true // Would back up in non-dry-run
   }
 
@@ -335,29 +313,26 @@ export async function rewriteJournal(
 
   for (const planDirName of planDirNames) {
     const planDirRelative = `${config.plan.path}/${planDatePath}/${planDirName}`
-    const planDirAbsolute = join(vaultPath, planDirRelative)
 
     try {
-      const planFilePath = join(planDirAbsolute, "plan.md")
-      const activityFilePath = join(planDirAbsolute, "activity.md")
-
-      let primaryPath: string
+      // Read the primary note directly: a successful read doubles as the
+      // existence check, halving the CLI round trips.
+      let primaryContent = readVaultNote(`${planDirRelative}/plan.md`, config.vault)
       let primaryLinkText: string
       let primaryNoteName: string
-      if (existsSync(planFilePath)) {
-        primaryPath = planFilePath
+      if (primaryContent !== null) {
         primaryLinkText = "plan"
         primaryNoteName = "plan"
-      } else if (existsSync(activityFilePath)) {
-        primaryPath = activityFilePath
+      } else {
+        primaryContent = readVaultNote(`${planDirRelative}/activity.md`, config.vault)
+        if (primaryContent === null) {
+          result.errors.push(`${planDirName}: no plan.md or activity.md found`)
+          continue
+        }
         primaryLinkText = "activity"
         primaryNoteName = "activity"
-      } else {
-        result.errors.push(`${planDirName}: no plan.md or activity.md found`)
-        continue
       }
 
-      const primaryContent = readFileSync(primaryPath, "utf-8")
       const fm = parsePlanFrontmatter(primaryContent)
       const extra = parseExtraFrontmatter(primaryContent)
       const title = extractTitle(extractBody(primaryContent))
@@ -391,9 +366,8 @@ export async function rewriteJournal(
       }
 
       // Check for summary.md
-      const summaryFilePath = join(planDirAbsolute, "summary.md")
-      if (existsSync(summaryFilePath)) {
-        const summaryContent = readFileSync(summaryFilePath, "utf-8")
+      const summaryContent = readVaultNote(`${planDirRelative}/summary.md`, config.vault)
+      if (summaryContent !== null) {
         const summaryFm = parsePlanFrontmatter(summaryContent)
         const summaryExtra = parseExtraFrontmatter(summaryContent)
 
@@ -497,7 +471,6 @@ export async function rewriteJournal(
         data.project,
         data.source,
         journalPath,
-        vaultPath,
         config.vault,
       )
     }
@@ -538,7 +511,6 @@ export async function rewriteJournal(
           data.project,
           data.source,
           journalPath,
-          vaultPath,
           config.vault,
         )
       }
@@ -576,15 +548,13 @@ export async function rewriteJournal(
 /** Remove the backup journal file for a given day. */
 export function removeBackup(
   dateStr: string,
-  vaultPath: string,
   config: Config,
 ): { removed: boolean; error?: string } {
   const date = new Date(`${dateStr}T12:00:00`)
   const journalPath = getJournalPathForDate(config, date)
   const backupVaultPath = ensureMdExt(journalPath).replace(/\.md$/, ".bak.md")
-  const backupFullPath = join(vaultPath, backupVaultPath)
 
-  if (!existsSync(backupFullPath)) {
+  if (!vaultFileExists(backupVaultPath, config.vault)) {
     return { removed: false, error: "No backup file found" }
   }
 
@@ -598,17 +568,16 @@ export function removeBackup(
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   const config = await loadConfig(args.cwd)
-  const vaultPath = getVaultPath(config.vault)
 
-  if (!vaultPath) {
+  if (!vaultIsAccessible(config.vault)) {
     console.error(
-      JSON.stringify({ error: "Cannot resolve vault path. Check your capture-plan.toml config." }),
+      JSON.stringify({ error: "Cannot reach the vault. Check your capture-plan.toml config." }),
     )
     process.exit(1)
   }
 
   if (args.listDays) {
-    const days = discoverDays(vaultPath, config)
+    const days = discoverDays(config)
     console.log(JSON.stringify(days, null, 2))
     process.exit(0)
   }
@@ -618,7 +587,7 @@ async function main(): Promise<void> {
       console.error(JSON.stringify({ error: "Specify --day=YYYY-MM-DD with --remove-backup" }))
       process.exit(1)
     }
-    const result = removeBackup(args.day, vaultPath, config)
+    const result = removeBackup(args.day, config)
     console.log(JSON.stringify(result, null, 2))
     process.exit(result.removed ? 0 : 1)
   }
@@ -630,7 +599,7 @@ async function main(): Promise<void> {
     process.exit(1)
   }
 
-  const result = await rewriteJournal(args.day, vaultPath, config, {
+  const result = await rewriteJournal(args.day, config, {
     dryRun: args.dryRun,
     skipSummarize: args.skipSummarize,
   })

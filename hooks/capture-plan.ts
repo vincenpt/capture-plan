@@ -27,7 +27,6 @@ import {
   getJournalPath,
   getPlanDatePath,
   getProjectName,
-  getVaultPath,
   loadConfig,
   nextCounter,
   padCounter,
@@ -171,7 +170,6 @@ async function main(): Promise<void> {
       debugLog(`Failed to collect transcript stats: ${err}\n`, DEBUG_LOG)
     }
 
-    const vaultPath = getVaultPath(config.vault)
     const counter = nextCounter(dateDirRelative, config.vault)
     const { summary, tags: newTags } = await summarizeWithClaude(planContent, PLAN_SYSTEM_PROMPT)
 
@@ -246,15 +244,7 @@ ${stripTitleLine(planContent)}
     // Build journal callout revision and append (grouping by title)
     const modelLabel = formatModelLabel(stats?.model, contextCap)
     const revision = formatJournalRevision(ampmTime, planPath, "plan", modelLabel, summary, newTags)
-    await appendOrCreateCallout(
-      title,
-      revision,
-      project,
-      "plan-mode",
-      journalPath,
-      vaultPath,
-      config.vault,
-    )
+    await appendOrCreateCallout(title, revision, project, "plan-mode", journalPath, config.vault)
 
     updateJournalFrontmatter(
       journalPath,

@@ -39,7 +39,6 @@ import {
   getPlanDatePath,
   getProjectName,
   getSkillDatePath,
-  getVaultPath,
   loadConfig,
   mergeTags,
   nextCounter,
@@ -202,16 +201,7 @@ ${stripTitleLine(spec.content)}
     summary,
     newTags,
   )
-  const spVaultPath = getVaultPath(config.vault)
-  await appendOrCreateCallout(
-    title,
-    spRevision,
-    project,
-    "superpowers",
-    journalPath,
-    spVaultPath,
-    config.vault,
-  )
+  await appendOrCreateCallout(title, spRevision, project, "superpowers", journalPath, config.vault)
 
   // Idempotent properties always run — a re-capture that crosses midnight may have
   // just created a bare new day's journal via the callout append. Only the plans
@@ -395,16 +385,7 @@ ${contextText || "_No context captured_"}
     summary,
     newTags,
   )
-  const skillVaultPath = getVaultPath(config.vault)
-  await appendOrCreateCallout(
-    title,
-    skillRevision,
-    project,
-    "skill",
-    journalPath,
-    skillVaultPath,
-    config.vault,
-  )
+  await appendOrCreateCallout(title, skillRevision, project, "skill", journalPath, config.vault)
 
   // Idempotent properties always run (see buildSuperpowersState); only the plans
   // counter is gated on re-capture.
@@ -527,9 +508,6 @@ async function main(): Promise<void> {
     if (!transcriptPath) {
       transcriptPath = findTranscriptPath(sessionId, payload.cwd)
     }
-
-    // Resolve vault filesystem path (used for state cleanup and journal appends)
-    const vaultPath = getVaultPath(config.vault)
 
     // Gate: look up pending session state via hint (fast path) or vault scan (fallback)
     let state: SessionState | null = resolveVaultState(sessionId, mainHint, config)
@@ -1005,7 +983,6 @@ ${contextText || "_No context captured_"}
       project,
       state.source || "plan-mode",
       journalToModify,
-      vaultPath,
       config.vault,
       journalPath,
     )

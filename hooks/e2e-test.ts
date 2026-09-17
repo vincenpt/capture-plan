@@ -3,15 +3,7 @@
 // Exercises: SessionStart → capture-plan (ExitPlanMode) → capture-done (Stop) → journal
 // Uses real Obsidian CLI and vault; synthetic transcript and payloads.
 
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -22,16 +14,20 @@ import {
   getDateParts,
   getJournalPath,
   getPlanDatePath,
-  getVaultPath,
   listVaultFiles,
   listVaultFolders,
+  listVaultMarkdownFiles,
   loadConfig,
   nextCounter,
   padCounter,
   projectSlug,
+  readVaultNoteRaw,
   runObsidian,
   shortSessionId,
   toSlug,
+  vaultFileExists,
+  vaultFolderExists,
+  vaultIsAccessible,
 } from "./shared.ts"
 
 // ---- CLI ----
@@ -594,16 +590,13 @@ function checkHookErrors(phase: string, hookResult: HookResult): void {
 
 // ---- Journal Cleanup ----
 
-/** Removes callout blocks matching `> [!plan]+ {title}` from the journal file.
- *  Writes back via Obsidian CLI to keep the vault index in sync. */
-function removeJournalCallout(
-  title: string,
-  journalFilePath: string,
-  journalRelPath: string,
-  vault?: string,
-): boolean {
+/** Removes callout blocks matching `> [!plan]+ {title}` from the journal note.
+ *  Reads and writes through the Obsidian CLI — no filesystem path involved. */
+function removeJournalCallout(title: string, journalRelPath: string, vault?: string): boolean {
   try {
-    let content = readFileSync(journalFilePath, "utf8")
+    const initial = readVaultNoteRaw(journalRelPath, vault)
+    if (initial === null) return false
+    let content: string = initial
     const header = `> [!plan]+ ${title}`
     let removed = false
 
@@ -714,16 +707,15 @@ async function main(): Promise<void> {
   )
 
   // Check vault
-  const vaultPath = getVaultPath(config.vault)
-  const vaultOk = vaultPath !== null
+  const vaultOk = vaultIsAccessible(config.vault)
   record(
     "preflight",
     "vault accessible",
     vaultOk,
-    vaultOk ? `${config.vault} → ${vaultPath}` : "getVaultPath returned null",
+    vaultOk ? `${config.vault ?? "(default)"} reachable via CLI` : "vault not reachable",
   )
-  if (!vaultPath) {
-    console.log("\nFatal: cannot resolve vault path. Check your config and Obsidian CLI.")
+  if (!vaultOk) {
+    console.log("\nFatal: cannot reach the vault. Check your config and Obsidian CLI.")
     process.exit(1)
   }
 
@@ -735,7 +727,6 @@ async function main(): Promise<void> {
   const counter = nextCounter(dateDirRelative, config.vault)
   const slug = toSlug(PLAN_TITLE)
   const planDir = `${dateDirRelative}/${padCounter(counter)}-${slug}`
-  const planDirAbsolute = join(vaultPath, planDir)
   const journalPath = getJournalPath(config)
 
   // Create temp cwd for the hooks
@@ -790,18 +781,17 @@ async function main(): Promise<void> {
   checkHookErrors("capture-plan", cpResult)
 
   // Validate plan.md
-  const planFile = join(planDirAbsolute, "plan.md")
-  const planExists = existsSync(planFile)
+  const planFileRel = `${planDir}/plan.md`
+  const planContent = readVaultNoteRaw(planFileRel, config.vault) ?? ""
+  const planExists = planContent !== ""
   record(
     "capture-plan",
     "plan.md exists",
     planExists,
-    planExists ? planFile : "not found at predicted path",
+    planExists ? planFileRel : "not found at predicted path",
   )
 
-  let planContent = ""
   if (planExists) {
-    planContent = readFileSync(planFile, "utf8")
     const hasFrontmatter = /^---\n[\s\S]+?\n---/.test(planContent)
     record("capture-plan", "plan.md has frontmatter", hasFrontmatter)
     record("capture-plan", "plan.md has created field", planContent.includes("created:"))
@@ -815,12 +805,11 @@ async function main(): Promise<void> {
   }
 
   // Validate state.md (intermediate — should exist before capture-done)
-  const stateFile = join(planDirAbsolute, "state.md")
-  const stateExists = existsSync(stateFile)
-  record("capture-plan", "state.md exists (intermediate)", stateExists)
-
+  const stateFileRel = `${planDir}/state.md`
   // Save state content before capture-done deletes it (for re-creation with completed flag)
-  const savedStateContent = stateExists ? readFileSync(stateFile, "utf8") : ""
+  const savedStateContent = readVaultNoteRaw(stateFileRel, config.vault) ?? ""
+  const stateExists = savedStateContent !== ""
+  record("capture-plan", "state.md exists (intermediate)", stateExists)
   console.log("")
 
   // ---- Phase 3: capture-done ----
@@ -842,12 +831,11 @@ async function main(): Promise<void> {
   checkHookErrors("capture-done", cdResult)
 
   // Validate summary.md
-  const summaryFile = join(planDirAbsolute, "summary.md")
-  const summaryExists = existsSync(summaryFile)
+  const summaryContent = readVaultNoteRaw(`${planDir}/summary.md`, config.vault)
+  const summaryExists = summaryContent !== null
   record("capture-done", "summary.md exists", summaryExists)
 
-  if (summaryExists) {
-    const summaryContent = readFileSync(summaryFile, "utf8")
+  if (summaryContent !== null) {
     record("capture-done", "summary.md has plan link", summaryContent.includes("plan:"))
     record("capture-done", "summary.md has duration", summaryContent.includes("duration:"))
     record("capture-done", "summary.md has Summary section", summaryContent.includes("## Summary"))
@@ -860,17 +848,17 @@ async function main(): Promise<void> {
   }
 
   // Validate per-skill note (mixed session: plan + simplify skill)
-  const skillNoteFile = join(planDirAbsolute, "simplify.md")
-  const skillNoteExists = existsSync(skillNoteFile)
+  const skillNoteFileRel = `${planDir}/simplify.md`
+  const skillNoteContent = readVaultNoteRaw(skillNoteFileRel, config.vault)
+  const skillNoteExists = skillNoteContent !== null
   record(
     "per-skill",
     "simplify.md exists",
     skillNoteExists,
-    skillNoteExists ? skillNoteFile : "not found",
+    skillNoteExists ? skillNoteFileRel : "not found",
   )
 
-  if (skillNoteExists) {
-    const skillNoteContent = readFileSync(skillNoteFile, "utf8")
+  if (skillNoteContent !== null) {
     record(
       "per-skill",
       "simplify.md frontmatter links to plan",
@@ -890,12 +878,10 @@ async function main(): Promise<void> {
   }
 
   // Validate tools-stats.md
-  const toolsStatsFile = join(planDirAbsolute, "tools-stats.md")
-  const toolsStatsExists = existsSync(toolsStatsFile)
-  record("capture-done", "tools-stats.md exists", toolsStatsExists)
+  const statsContent = readVaultNoteRaw(`${planDir}/tools-stats.md`, config.vault)
+  record("capture-done", "tools-stats.md exists", statsContent !== null)
 
-  if (toolsStatsExists) {
-    const statsContent = readFileSync(toolsStatsFile, "utf8")
+  if (statsContent !== null) {
     record(
       "capture-done",
       "tools-stats has Planning Phase",
@@ -910,23 +896,21 @@ async function main(): Promise<void> {
   }
 
   // Validate tools-log.md
-  const toolsLogFile = join(planDirAbsolute, "tools-log.md")
-  const toolsLogExists = existsSync(toolsLogFile)
+  const logContent = readVaultNoteRaw(`${planDir}/tools-log.md`, config.vault) ?? ""
+  const toolsLogExists = logContent !== ""
   record("capture-done", "tools-log.md exists", toolsLogExists)
 
-  let logContent = ""
   if (toolsLogExists) {
-    logContent = readFileSync(toolsLogFile, "utf8")
     record("capture-done", "tools-log has turns", logContent.includes("### Turn 1"))
   }
 
   // Validate agent prompt files
-  const agentsDir = join(planDirAbsolute, "agents")
-  const agentsDirExists = existsSync(agentsDir)
+  const agentsDirRel = `${planDir}/agents`
+  const agentsDirExists = vaultFolderExists(agentsDirRel, config.vault)
   record("capture-done", "agents/ directory exists", agentsDirExists)
 
   if (agentsDirExists) {
-    const agentFiles = readdirSync(agentsDir).filter((f) => f.endsWith(".md"))
+    const agentFiles = listVaultFiles(agentsDirRel, config.vault).filter((f) => f.endsWith(".md"))
     record(
       "capture-done",
       "agent prompt file exists",
@@ -935,7 +919,7 @@ async function main(): Promise<void> {
     )
 
     if (agentFiles.length > 0) {
-      const agentContent = readFileSync(join(agentsDir, agentFiles[0]), "utf8")
+      const agentContent = readVaultNoteRaw(`${agentsDirRel}/${agentFiles[0]}`, config.vault) ?? ""
       record(
         "capture-done",
         "agent file has prompt content",
@@ -965,7 +949,7 @@ async function main(): Promise<void> {
   }
 
   // Validate state.md cleaned up by capture-done
-  const stateCleanedUp = !existsSync(stateFile)
+  const stateCleanedUp = !vaultFileExists(stateFileRel, config.vault)
   record("capture-done", "state.md cleaned up", stateCleanedUp)
 
   // Re-create state.md with completed flag for vault inspection
@@ -979,15 +963,12 @@ async function main(): Promise<void> {
 
   // Validate journal
   console.log("Journal")
-  const journalFile = join(
-    vaultPath,
-    journalPath.endsWith(".md") ? journalPath : `${journalPath}.md`,
-  )
-  const journalExists = existsSync(journalFile)
-  record("journal", "journal file exists", journalExists, journalFile)
+  const journalRel = ensureMdExt(journalPath)
+  const journalContent = readVaultNoteRaw(journalRel, config.vault)
+  const journalExists = journalContent !== null
+  record("journal", "journal file exists", journalExists, journalRel)
 
-  if (journalExists) {
-    const journalContent = readFileSync(journalFile, "utf8")
+  if (journalContent !== null) {
     const calloutHeader = `> [!plan]+ ${PLAN_TITLE}`
     const hasCallout = journalContent.includes(calloutHeader)
     record("journal", "has plan callout", hasCallout)
@@ -1027,8 +1008,8 @@ async function main(): Promise<void> {
   } else {
     console.log("Cleanup")
 
-    // Remove plan directory from vault via Obsidian CLI
-    if (existsSync(planDirAbsolute)) {
+    // Remove plan directory contents from the vault via Obsidian CLI
+    if (vaultFolderExists(planDir, config.vault)) {
       // Delete files in subdirectories first, then top-level files
       for (const sub of listVaultFolders(planDir, config.vault)) {
         for (const file of listVaultFiles(`${planDir}/${sub}`, config.vault)) {
@@ -1038,17 +1019,21 @@ async function main(): Promise<void> {
       for (const file of listVaultFiles(planDir, config.vault)) {
         runObsidian(["delete", `path=${planDir}/${file}`, "permanent"], config.vault)
       }
-      // Clean up empty directory shell left after CLI file deletions
-      // (empty dirs aren't tracked by the vault index, safe to remove directly)
-      if (existsSync(planDirAbsolute)) {
-        rmSync(planDirAbsolute, { recursive: true })
-      }
-      record("cleanup", "plan directory removed", !existsSync(planDirAbsolute))
+      // The CLI can delete files but not directories, so an empty directory shell
+      // is left behind. Assert the meaningful, CLI-expressible invariant instead:
+      // every file under the plan dir is gone.
+      const leftover = listVaultMarkdownFiles(planDir, config.vault)
+      record(
+        "cleanup",
+        "plan directory emptied",
+        leftover.length === 0,
+        leftover.length === 0 ? "empty dir shell may remain" : `${leftover.length} file(s) left`,
+      )
     }
 
     // Remove journal callout
     if (journalExists) {
-      const removed = removeJournalCallout(PLAN_TITLE, journalFile, journalPath, config.vault)
+      const removed = removeJournalCallout(PLAN_TITLE, journalPath, config.vault)
       record("cleanup", "journal callout removed", removed)
     }
 

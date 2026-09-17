@@ -1,11 +1,9 @@
 // session-doc.ts — Session document creation and upsert logic
 
-import { readdirSync } from "node:fs"
-import { join } from "node:path"
 import { updateContextHint } from "./config.ts"
 import {
   createVaultNote,
-  getVaultPath,
+  listVaultFiles,
   readVaultNote,
   removeVaultProperty,
   runObsidian,
@@ -44,30 +42,20 @@ function resolveSessionDocPath(
   vault?: string,
 ): string {
   const firstSegment = sessionId.split("-")[0]
-  const vaultPath = getVaultPath(vault)
-  if (vaultPath) {
-    const projectDir = join(vaultPath, sessionPath, projectSlug)
-    let entries: string[]
-    try {
-      entries = readdirSync(projectDir)
-    } catch {
-      entries = []
+  const entries = listVaultFiles(`${sessionPath}/${projectSlug}`, vault)
+  let max = 0
+  for (const entry of entries) {
+    const name = entry.replace(/\.md$/, "")
+    if (COUNTER_PREFIX_RE.test(name) && name.endsWith(firstSegment)) {
+      return `${sessionPath}/${projectSlug}/${name}`
     }
-    let max = 0
-    for (const entry of entries) {
-      const name = entry.replace(/\.md$/, "")
-      if (COUNTER_PREFIX_RE.test(name) && name.endsWith(firstSegment)) {
-        return `${sessionPath}/${projectSlug}/${name}`
-      }
-      const m = name.match(COUNTER_PREFIX_RE)
-      if (m) {
-        const num = parseInt(m[1], 10)
-        if (num > max) max = num
-      }
+    const m = name.match(COUNTER_PREFIX_RE)
+    if (m) {
+      const num = parseInt(m[1], 10)
+      if (num > max) max = num
     }
-    return `${sessionPath}/${projectSlug}/${padCounter(max + 1)}-${firstSegment}`
   }
-  return `${sessionPath}/${projectSlug}/001-${firstSegment}`
+  return `${sessionPath}/${projectSlug}/${padCounter(max + 1)}-${firstSegment}`
 }
 
 /** Options for initially creating a session document in the vault. */
@@ -507,15 +495,7 @@ function findSessionDoc(
   vault?: string,
 ): string | null {
   const firstSegment = sessionId.split("-")[0]
-  const vaultPath = getVaultPath(vault)
-  if (!vaultPath) return null
-  const projectDir = join(vaultPath, sessionPath, projectSlug)
-  let entries: string[]
-  try {
-    entries = readdirSync(projectDir)
-  } catch {
-    return null
-  }
+  const entries = listVaultFiles(`${sessionPath}/${projectSlug}`, vault)
   for (const entry of entries) {
     const name = entry.replace(/\.md$/, "")
     if (COUNTER_PREFIX_RE.test(name) && name.endsWith(firstSegment)) {

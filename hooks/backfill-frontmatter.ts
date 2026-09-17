@@ -15,8 +15,14 @@
 
 import { cpus, tmpdir } from "node:os"
 import { join } from "node:path"
-import { type PendingUpgrade, scanVault } from "./lib/backfill-scan.ts"
-import { debugLog, formatDuration, getVaultPath, loadConfig, runObsidianAsync } from "./shared.ts"
+import { type PendingUpgrade, runPool, scanVault } from "./lib/backfill-scan.ts"
+import {
+  debugLog,
+  formatDuration,
+  loadConfig,
+  runObsidianAsync,
+  vaultIsAccessible,
+} from "./shared.ts"
 
 const DEBUG_LOG = join(tmpdir(), "capture-backfill-debug.log")
 const PROGRESS_EVERY = 100
@@ -46,28 +52,6 @@ function parseArgs(argv: string[]): CliOptions {
     else if (arg === "--cwd") opts.cwd = argv[++i]
   }
   return opts
-}
-
-/** Run an async worker over items with bounded concurrency. Stops picking new
- *  items once shouldStop() returns true; in-flight items finish cleanly. */
-async function runPool<T>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<void>,
-  shouldStop: () => boolean,
-): Promise<void> {
-  let next = 0
-  const runners = Array.from(
-    { length: Math.max(1, Math.min(concurrency, items.length)) },
-    async () => {
-      while (!shouldStop()) {
-        const i = next++
-        if (i >= items.length) return
-        await worker(items[i], i)
-      }
-    },
-  )
-  await Promise.all(runners)
 }
 
 /** Apply one upgrade: whole-file frontmatter rewrite via `create overwrite`,
@@ -121,13 +105,12 @@ async function main(): Promise<void> {
   process.on("SIGTERM", onSignal)
 
   const config = await loadConfig(opts.cwd)
-  const vaultPath = getVaultPath(config.vault)
-  if (!vaultPath) {
-    log(`backfill: cannot resolve vault path (vault=${config.vault ?? "default"}), aborting`)
+  if (!vaultIsAccessible(config.vault)) {
+    log(`backfill: cannot reach vault (vault=${config.vault ?? "default"}), aborting`)
     process.exit(1)
   }
 
-  const scan = scanVault(config, vaultPath, opts.limit)
+  const scan = await scanVault(config, opts.limit, opts.concurrency)
   const queue = scan.queue
   const changeSummary =
     [...scan.changeCounts.entries()].map(([k, n]) => `${k}=${n}`).join(" ") || "(none)"

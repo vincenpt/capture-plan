@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import {
   appendToJournal,
   createVaultNote,
-  getVaultPath,
   mergeTagsOnDailyNote,
   readVaultNote,
   readVaultProperty,
   runObsidian,
   setVaultProperty,
   summarizeWithClaude,
+  vaultIsAccessible,
 } from "../shared.ts"
 
 // ---- Type-safe mock helpers for Bun process APIs ----
@@ -157,55 +157,63 @@ describe("createVaultNote", () => {
   })
 })
 
-// ---- getVaultPath ----
+// ---- vaultIsAccessible ----
 
-describe("getVaultPath", () => {
+describe("vaultIsAccessible", () => {
   let spawnSyncSpy: ReturnType<typeof spyOn>
 
   afterEach(() => {
     spawnSyncSpy?.mockRestore()
   })
 
-  it("returns path on success", () => {
+  it("returns true when the vault reports its name", () => {
     spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
-      spawnSyncResult({ stdout: "/path/to/vault\n" }),
+      spawnSyncResult({ stdout: "VCS Notes\n" }),
     )
 
-    expect(getVaultPath()).toBe("/path/to/vault")
+    expect(vaultIsAccessible()).toBe(true)
   })
 
   it("includes vault parameter when provided", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
-      spawnSyncResult({ stdout: "/path/to/vault" }),
-    )
+    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "MyVault" }))
 
-    getVaultPath("MyVault")
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "vault", "info=path"], {
+    vaultIsAccessible("MyVault")
+    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "vault", "info=name"], {
       stdout: "pipe",
       stderr: "pipe",
     })
   })
 
-  it("returns null on non-zero exit code", () => {
+  it("returns false on non-zero exit code", () => {
     spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
       spawnSyncResult({ stderr: "error", exitCode: 1, success: false }),
     )
 
-    expect(getVaultPath()).toBeNull()
+    expect(vaultIsAccessible()).toBe(false)
   })
 
-  it("returns null on empty stdout", () => {
+  it("returns false on empty stdout", () => {
     spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({}))
 
-    expect(getVaultPath()).toBeNull()
+    expect(vaultIsAccessible()).toBe(false)
   })
 
-  it("returns null when spawn throws", () => {
+  // The CLI prints "Vault not found." for an unknown vault WITHOUT the "Error:"
+  // prefix that runObsidian detects, so it must be matched explicitly.
+  it("returns false when the CLI reports the vault is not found", () => {
+    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+      spawnSyncResult({ stdout: "Vault not found." }),
+    )
+
+    expect(vaultIsAccessible()).toBe(false)
+  })
+
+  it("returns false when spawn throws", () => {
     spawnSyncSpy = spyOn(Bun, "spawnSync").mockImplementation(() => {
       throw new Error("not found")
     })
 
-    expect(getVaultPath()).toBeNull()
+    expect(vaultIsAccessible()).toBe(false)
   })
 })
 

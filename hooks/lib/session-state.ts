@@ -3,7 +3,13 @@
 import type { TranscriptStats } from "../transcript.ts"
 import type { DateScheme } from "./dates.ts"
 import { formatDatePath, getDatePartsFor } from "./dates.ts"
-import { createVaultNote, listVaultFolders, readVaultNote, runObsidian } from "./obsidian.ts"
+import {
+  createVaultNote,
+  listVaultFolders,
+  readVaultNote,
+  readVaultNoteRaw,
+  runObsidian,
+} from "./obsidian.ts"
 import { ensureMdExt } from "./text.ts"
 import type {
   Config,
@@ -350,17 +356,20 @@ export function parsePlanFrontmatter(content: string): PlanFrontmatter {
   return result
 }
 
-/** Append a revision bullet to an existing callout block with the given title in the journal file.
- *  Reads the file directly (safe for vault index), but writes back via Obsidian CLI to keep the vault in sync. */
+/** Append a revision bullet to an existing callout block with the given title in the journal note.
+ *  Reads and writes entirely through the Obsidian CLI, so no caller-side filesystem path is needed.
+ *  Returns false when the note or the titled callout doesn't exist, leaving the caller to create one. */
 export async function appendRevisionToCallout(
   planTitle: string,
   revision: string,
-  journalFilePath: string,
   journalRelPath: string,
   vault?: string,
 ): Promise<boolean> {
   try {
-    const content = await Bun.file(journalFilePath).text()
+    // Raw (untrimmed) read: the content is written straight back below, so
+    // trimming here would strip the journal's trailing newlines on every append.
+    const content = readVaultNoteRaw(journalRelPath, vault)
+    if (content === null) return false
     const lines = content.split("\n")
 
     // Find > [!plan]+ {title} header

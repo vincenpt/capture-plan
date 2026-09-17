@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -112,6 +113,36 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
       }
     }
 
+    // `files` / `folders` return the FULL recursive descendant tree as
+    // vault-relative paths (see docs/obsidian-cli.md) — mirror that here so the
+    // depth filtering in listVaultFiles/listVaultFolders is exercised for real.
+    if (command === "files" || command === "folders") {
+      const folderArg = findArg("folder=")
+      if (folderArg === undefined) return err()
+      const extArg = findArg("ext=")
+      const wantDirs = command === "folders"
+      const out: string[] = []
+      const walk = (rel: string): void => {
+        let entries: import("node:fs").Dirent[]
+        try {
+          entries = readdirSync(join(tempDir, rel), { withFileTypes: true })
+        } catch {
+          return
+        }
+        for (const entry of entries) {
+          const childRel = `${rel}/${entry.name}`
+          if (entry.isDirectory()) {
+            if (wantDirs) out.push(childRel)
+            walk(childRel)
+          } else if (!wantDirs && (!extArg || entry.name.endsWith(`.${extArg}`))) {
+            out.push(childRel)
+          }
+        }
+      }
+      walk(folderArg)
+      return ok(out.join("\n"))
+    }
+
     return ok()
   }) as typeof Bun.spawnSync)
 }
@@ -139,10 +170,11 @@ describe("createSessionDoc", () => {
   })
 
   it("increments counter based on existing entries", () => {
-    // Pre-create directories that look like existing session docs
+    // Pre-create notes that look like existing session docs
     const projectDir = join(tempDir, SESSION_PATH, "my-app")
-    mkdirSync(join(projectDir, "001-deadbeef"), { recursive: true })
-    mkdirSync(join(projectDir, "002-cafebabe"), { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(join(projectDir, "001-deadbeef.md"), "")
+    writeFileSync(join(projectDir, "002-cafebabe.md"), "")
 
     const result = createSessionDoc({
       sessionId: "ff001122-0000-0000-0000-000000000000",
@@ -166,7 +198,8 @@ describe("createSessionDoc", () => {
   it("returns null if doc already exists at the resolved path", () => {
     // Pre-create a directory and .md file matching the session prefix
     const projectDir = join(tempDir, SESSION_PATH, "my-app")
-    mkdirSync(join(projectDir, "001-aabb1122"), { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(join(projectDir, "001-aabb1122.md"), "")
     writeFileSync(join(projectDir, "001-aabb1122.md"), "---\nsession_id: aabb1122\n---\n")
 
     const result = createSessionDoc({
@@ -232,7 +265,8 @@ describe("upsertSessionDoc", () => {
   it("creates counter-prefixed doc when no cached path and no existing doc", () => {
     // Pre-create some existing entries in the project dir
     const projectDir = join(tempDir, SESSION_PATH, "my-app")
-    mkdirSync(join(projectDir, "001-deadbeef"), { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(join(projectDir, "001-deadbeef.md"), "")
 
     const result = upsertSessionDoc({
       sessionId: "ff001122-0000-0000-0000-000000000000",
@@ -312,8 +346,9 @@ describe("relocateSessionDoc", () => {
   it("assigns correct counter when target folder has existing docs", () => {
     // Pre-create existing entries in target project folder
     const projectDir = join(tempDir, SESSION_PATH, "my-app")
-    mkdirSync(join(projectDir, "001-deadbeef"), { recursive: true })
-    mkdirSync(join(projectDir, "002-cafebabe"), { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(join(projectDir, "001-deadbeef.md"), "")
+    writeFileSync(join(projectDir, "002-cafebabe.md"), "")
 
     // Create a doc under no-project
     const oldPath = createSessionDoc({

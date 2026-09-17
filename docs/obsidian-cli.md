@@ -970,15 +970,48 @@ runObsidian(["delete", `path=${dirRel}/placeholder.md`, "permanent"], vault)
 
 ### No Directory Deletion
 
-The CLI can only delete files, not directories. After deleting all files in a folder, empty directories remain on the filesystem. Empty dirs are not tracked by the vault index, so they are safe to remove directly with `rmSync`.
+The CLI can only delete files, not directories. After deleting all files in a folder, an empty directory shell remains.
+
+**Correction to earlier guidance in this file:** empty dirs *are* still resolvable by the CLI — `folder path=<empty dir>` succeeds and returns its `path`. Verified against a folder whose only file had just been permanently deleted. So "the folder is gone" is not an assertion you can make, and it must not be fixed up with `rmSync` (see the Vault Access Rule in CLAUDE.md — no `node:fs` on vault paths).
+
+Assert the CLI-expressible invariant instead: every file under the folder is gone.
 
 ```typescript
-// hooks/e2e-test.ts:957-961
-// Clean up empty directory shell left after CLI file deletions
-if (existsSync(planDirAbsolute)) {
-  rmSync(planDirAbsolute, { recursive: true })
-}
+// hooks/e2e-test.ts — cleanup
+const leftover = listVaultMarkdownFiles(planDir, config.vault)
+record("cleanup", "plan directory emptied", leftover.length === 0)
 ```
+
+### `vault info=path` Returns a Path in Obsidian's Namespace, Not the Caller's
+
+`vault info=path` reports the vault path **as the Obsidian process sees it**. When the CLI is a bridge to an Obsidian running elsewhere, that is not a path the calling process can open:
+
+```shell
+# From WSL, driving a Windows-side Obsidian:
+obsidian vault="VCS Notes" vault info=path
+# => C:\Users\me\OneDrive - ...\VCS Notes     <- meaningless to the WSL caller
+```
+
+Feeding that value to `node:fs` throws `ENOENT`, and because every call site wrapped it in a `catch {}`, the plugin degraded silently for months rather than failing loudly. **Never resolve a vault filesystem path.** Use the CLI for reads too — see the operation mapping table in CLAUDE.md. `hooks/__tests__/vault-cli-only.test.ts` enforces this.
+
+To check reachability without a path, use `vault info=name`. Note that an unknown vault prints `Vault not found.` **without** the `Error:` prefix that `runObsidian` detects, so match it explicitly (this is what `vaultIsAccessible` does).
+
+### Reads Are Trimmed — Use an Untrimmed Read Before Writing Back
+
+`runObsidian` applies `.trim()` to stdout, so `read` loses a note's leading/trailing whitespace. Harmless when parsing; **lossy for read-modify-write**, which would strip trailing blank lines on every rewrite. `readVaultNoteRaw` / `readVaultNoteRawAsync` skip the trim for exactly this case.
+
+Verified: a note whose bytes on disk end `\n\n\n` reads back through `runObsidian` with those newlines gone.
+
+### Bulk Frontmatter Extraction: `search:context` vs Per-Note Reads
+
+One `search:context` call can return a frontmatter value across an entire tree, replacing N round trips:
+
+```shell
+obsidian vault=V search:context query='"type: plan"' path=Claude/Plans format=json
+# => [{"file":"Claude/Plans/.../plan.md","matches":[{"line":2,"text":"type: plan"}]}, ...]
+```
+
+Two gotchas: quote the phrase (a bare `key:` is parsed as an Obsidian **search operator** and errors with `Error: Operator "type" not recognized`), and results depend on the search index being current. For anything correctness-critical — e.g. the import-dedup set in `backport-journal.ts`, where a missed hit silently re-imports a plan — prefer a deterministic `files` listing plus per-note `property:read`.
 
 ### `folders` and `files` Return All Descendants
 
