@@ -48,6 +48,8 @@ let vaultDir: string
 let spawnSpy: ReturnType<typeof spyOn>
 let calls: string[][]
 let props: Map<string, Map<string, string>>
+/** When true, every fake `append` fails with an `Error:` stdout (both tries in appendToJournal). */
+let failAppend = false
 const usedSessionIds: string[] = []
 let sessionCounter = 0
 
@@ -85,6 +87,7 @@ function installFakeVault(): void {
     }
     if (command === "append") {
       const p = arg("path=") ?? ""
+      if (failAppend) return spawnSyncResult({ stdout: "Error: append failed" })
       if (!existsSync(fileOf(p))) return notFound(p)
       // The CLI unescapes `\|` inside wikilinks (escapeForObsidianAppend)
       const content = (arg("content=") ?? "").replace(/\\\|/g, "|")
@@ -215,6 +218,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  failAppend = false
   spawnSpy.mockRestore()
   delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
   for (const id of usedSessionIds.splice(0)) rmSync(contextHintPath(id), { force: true })
@@ -368,6 +372,55 @@ describe("writeSessionJournalEntry", () => {
     })
     expect(await writeSessionJournalEntry(opts)).toBe("pending")
     expect(readJournal()).toBe("")
+  })
+
+  it("interrupted turn 1 then a completed turn 2 → written with the initial prompt and turn 2's reply", async () => {
+    const opts = setup({
+      transcriptPath: writeTranscript([
+        { role: "user", text: PROMPT },
+        { role: "assistant", toolOnly: true },
+        { role: "user", text: "[Request interrupted by user]" },
+        { role: "user", text: "try again please" },
+        { role: "assistant", text: "Working on it." },
+        { role: "assistant", text: "Turn two final reply." },
+      ]),
+    })
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+    const journal = readJournal()
+    expect(journal).toContain(`> [!session]+ 9:14 AM · ${PROMPT}`)
+    expect(journal).toContain("> Turn two final reply.")
+    expect(journal).not.toContain("Working on it.")
+    expect(parseSessionJournalFields(readDoc(opts.sessionId))?.journal_title).toBe(PROMPT)
+  })
+
+  it("interrupted turn 1 and turn 2 still without a reply → pending", async () => {
+    const opts = setup({
+      transcriptPath: writeTranscript([
+        { role: "user", text: PROMPT },
+        { role: "assistant", toolOnly: true },
+        { role: "user", text: "try again please" },
+        { role: "assistant", toolOnly: true },
+      ]),
+    })
+    expect(await writeSessionJournalEntry(opts)).toBe("pending")
+    expect(readJournal()).toBe("")
+    expect(parseSessionJournalFields(readDoc(opts.sessionId))).toBeNull()
+  })
+
+  it("failed journal append → failed, doc not marked, no hint", async () => {
+    const opts = setup()
+    failAppend = true
+    expect(await writeSessionJournalEntry(opts)).toBe("failed")
+    expect(calls.filter((c) => c.includes("append")).length).toBe(2)
+    expect(readJournal()).not.toContain("[!session]")
+    expect(parseSessionJournalFields(readDoc(opts.sessionId))).toBeNull()
+    expect(readContextHintFull(opts.sessionId)?.journal_entry_written).toBeUndefined()
+    expect(calls.some((c) => c.includes("property:set"))).toBe(false)
+
+    // CLI recovers → next Stop writes the entry
+    failAppend = false
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+    expect(countCallouts()).toBe(1)
   })
 
   it("no transcript yet → pending", async () => {

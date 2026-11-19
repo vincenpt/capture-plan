@@ -722,6 +722,27 @@ export function extractFirstExchange(entries: TranscriptEntry[]): FirstExchange 
   }
 }
 
+/** Recovery reply for a first turn that produced no assistant text (e.g. interrupted, then a new prompt):
+ *  the final assistant text of the earliest later turn (second real prompt onward) that has any.
+ *  Returns "" when no later turn has assistant text yet. */
+export function extractLaterTurnReply(entries: TranscriptEntry[]): string {
+  let turn = 0
+  let reply = ""
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (!entry) continue
+    if (realPromptText(entries, i) !== "") {
+      if (reply) return reply
+      turn++
+      continue
+    }
+    if (turn < 2) continue
+    const text = assistantEntryText(entry)
+    if (text) reply = text
+  }
+  return reply
+}
+
 /** Count real user prompts (the same notion of "real" as extractFirstExchange), stopping early once `limit` is reached. */
 export function countRealPrompts(
   entries: TranscriptEntry[],

@@ -6,6 +6,7 @@ import { join } from "node:path"
 import {
   countRealPrompts,
   extractFirstExchange,
+  extractLaterTurnReply,
   extractModel,
   parseTranscript,
 } from "../transcript.ts"
@@ -115,8 +116,19 @@ function writeJournalEntry(
     }
     return true
   }
+  // appendToJournal reports nothing: verify the new callout's marker actually landed (one more
+  // occurrence than before), so a failed CLI append is never recorded in the session doc.
+  const marker = formatSessionMarker(entry.shortId)
+  const before = countOccurrences(content ?? "", marker)
   appendToJournal(`\n\n${formatSessionCallout(entry)}`, journalPath, vault)
+  const after = countOccurrences(readJournal(journalPath, vaultPath, vault) ?? "", marker)
+  if (after <= before) throw new Error(`journal append failed: ${journalPath}`)
   return true
+}
+
+/** Count non-overlapping occurrences of `needle` in `haystack`. */
+function countOccurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1
 }
 
 /** Write the session's journal timeline entry on its first completed turn (idempotent across Stops).
@@ -148,6 +160,8 @@ export async function writeSessionJournalEntry(
     const exchange = extractFirstExchange(entries)
     if (!exchange) return "pending"
     let reply = exchange.reply.trim()
+    // Turn 1 had no assistant text (interrupted): recover from the first later turn that has some.
+    if (!reply) reply = extractLaterTurnReply(entries).trim()
     if (!reply && countRealPrompts(entries, 2) < 2) reply = o.lastAssistantMessage?.trim() ?? ""
     if (!reply) return "pending"
 

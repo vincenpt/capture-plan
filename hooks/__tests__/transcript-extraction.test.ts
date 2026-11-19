@@ -8,6 +8,7 @@ import {
   extractConclusionText,
   extractFirstExchange,
   extractLastAssistantText,
+  extractLaterTurnReply,
   selectDoneText,
   type TranscriptEntry,
 } from "../transcript.ts"
@@ -898,6 +899,38 @@ describe("extractFirstExchange", () => {
       promptAt: "2026-03-30T14:01:00.000Z",
       reply: "real reply",
     })
+  })
+})
+
+describe("extractLaterTurnReply", () => {
+  const user = (content: string) => humanEntry({ message: { role: "user", content } })
+  const text = (t: string) =>
+    assistantEntry({ message: { role: "assistant", content: [{ type: "text", text: t }] } })
+  const toolOnly = () => assistantEntry({ tools: [{ name: "Read" }] })
+
+  it("returns the final text of the first later turn that has any, skipping empty turns", () => {
+    const entries: TranscriptEntry[] = [
+      user("first"),
+      text("turn 1 text is ignored"),
+      user("second"),
+      toolOnly(),
+      user("third"),
+      text("turn 3 draft"),
+      text("turn 3 final"),
+      user("fourth"),
+      text("turn 4 text"),
+    ]
+    expect(extractLaterTurnReply(entries)).toBe("turn 3 final")
+  })
+
+  it("returns the reply of the last turn when it is the first with text", () => {
+    const entries = [user("first"), toolOnly(), user("second"), text("turn 2 reply")]
+    expect(extractLaterTurnReply(entries)).toBe("turn 2 reply")
+  })
+
+  it("returns empty when no later turn has assistant text yet", () => {
+    expect(extractLaterTurnReply([user("first"), toolOnly(), user("second"), toolOnly()])).toBe("")
+    expect(extractLaterTurnReply([user("only"), text("turn 1 reply")])).toBe("")
   })
 })
 
