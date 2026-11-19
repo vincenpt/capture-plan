@@ -81,6 +81,19 @@ export interface CreateSessionDocOpts {
   ccVersion?: string
 }
 
+/** Journal-entry record stored in a session doc's frontmatter. */
+export interface SessionJournalFields {
+  /** Journal vault path, no .md */
+  journal_entry: string
+  journal_title: string
+  journal_summary: string
+  /** Comma-separated, may be "" */
+  journal_tags: string
+  host: string
+  /** ISO 8601 */
+  first_prompt_at: string
+}
+
 /** Options for creating or updating a session document in the vault. */
 export interface UpsertSessionDocOpts {
   sessionId: string
@@ -96,6 +109,8 @@ export interface UpsertSessionDocOpts {
   activities?: SessionLink[]
   mode?: "normal" | "plan"
   events?: SessionEvent[]
+  /** Journal-entry record to persist; omitted ⇒ existing fields are preserved. */
+  journal?: SessionJournalFields
 }
 
 /** Metadata fields shared by all session-doc frontmatter builders. */
@@ -107,6 +122,49 @@ interface SessionFmFields {
   contextWindow?: number
   ccVersion?: string
   mode: string
+  journal?: SessionJournalFields
+}
+
+/** Quote a scalar for double-quoted YAML, neutralising embedded quotes and line breaks. */
+function quoteYaml(value: string): string {
+  return `"${value.replace(/"/g, "'").replace(/\r?\n/g, " ")}"`
+}
+
+/** Format journal-entry frontmatter lines. */
+function formatJournalLines(j: SessionJournalFields): string[] {
+  const alias = j.journal_entry.split("/").pop() ?? j.journal_entry
+  return [
+    `journal_entry: "[[${j.journal_entry}|${alias.replace(/"/g, "'")}]]"`,
+    `journal_title: ${quoteYaml(j.journal_title)}`,
+    `journal_summary: ${quoteYaml(j.journal_summary)}`,
+    `journal_tags: ${quoteYaml(j.journal_tags)}`,
+    `host: ${quoteYaml(j.host)}`,
+    `first_prompt_at: ${quoteYaml(j.first_prompt_at)}`,
+  ]
+}
+
+/** Parse journal fields from raw frontmatter text; null unless journal_entry is present. */
+function parseJournalFromFm(fm: string): SessionJournalFields | null {
+  const get = (key: string): string | undefined => {
+    const m = fm.match(new RegExp(`^${key}:[ \t]*"(.*)"[ \t]*$`, "m"))
+    return m ? m[1] : undefined
+  }
+  const entry = get("journal_entry")?.match(/^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/)
+  if (!entry) return null
+  return {
+    journal_entry: entry[1],
+    journal_title: get("journal_title") ?? "",
+    journal_summary: get("journal_summary") ?? "",
+    journal_tags: get("journal_tags") ?? "",
+    host: get("host") ?? "",
+    first_prompt_at: get("first_prompt_at") ?? "",
+  }
+}
+
+/** Read the journal-entry record from a session document's frontmatter; null when journal_entry is absent. */
+export function parseSessionJournalFields(content: string): SessionJournalFields | null {
+  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
+  return fmMatch ? parseJournalFromFm(fmMatch[1]) : null
 }
 
 /** Format the session-doc frontmatter header lines (type, id, project, started/date, normalized model + context_window, cc_version, mode). */
@@ -126,6 +184,7 @@ function formatSessionFmLines(f: SessionFmFields): string[] {
   }
   if (f.ccVersion) lines.push(`cc_version: "${f.ccVersion}"`)
   lines.push(`mode: ${f.mode}`)
+  if (f.journal) lines.push(...formatJournalLines(f.journal))
   return lines
 }
 
@@ -243,6 +302,7 @@ export function upsertSessionDoc(opts: UpsertSessionDocOpts): boolean {
     contextWindow: ex?.contextWindow,
     ccVersion: ex?.ccVersion,
     mode,
+    journal: opts.journal ?? ex?.journal ?? undefined,
   })
 
   const linkSections = [
@@ -308,6 +368,7 @@ function parseSessionDoc(content: string) {
   const body = parseBody(content)
   return {
     ...meta,
+    journal: parseJournalFromFm(fm),
     plans: parseWikilinks(fm, "plans"),
     summaries: parseWikilinks(fm, "summaries"),
     toolsStats: parseWikilinks(fm, "tools_stats"),
@@ -367,6 +428,7 @@ export function relocateSessionDoc(opts: RelocateSessionDocOpts): string | null 
     contextWindow: target?.contextWindow ?? old.contextWindow,
     ccVersion,
     mode,
+    journal: target?.journal ?? old.journal ?? undefined,
   })
 
   const linkSections = [

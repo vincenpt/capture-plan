@@ -10,7 +10,13 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createSessionDoc, relocateSessionDoc, upsertSessionDoc } from "../lib/session-doc.ts"
+import {
+  createSessionDoc,
+  parseSessionJournalFields,
+  relocateSessionDoc,
+  type SessionJournalFields,
+  upsertSessionDoc,
+} from "../lib/session-doc.ts"
 import type { SessionConfig } from "../lib/types.ts"
 
 let tempDir: string
@@ -390,5 +396,72 @@ describe("relocateSessionDoc", () => {
       session: defaultSession(),
     })
     expect(result).toBeNull()
+  })
+})
+
+describe("session journal fields", () => {
+  const SID = "aabb1122-0000-0000-0000-000000000000"
+  const fields: SessionJournalFields = {
+    journal_entry: "Claude/Journal/2026/11/19-Thursday",
+    journal_title: "Fix duplicate capture dirs",
+    journal_summary: "Tightened the guard.",
+    journal_tags: "capture-dirs",
+    host: "host-a",
+    first_prompt_at: "2026-11-19T09:14:00.000Z",
+  }
+  const docFile = (project: string) => join(tempDir, SESSION_PATH, project, "001-aabb1122.md")
+  const readDoc = (project = "my-app") => readFileSync(docFile(project), "utf8")
+  const base = { sessionId: SID, session: defaultSession(), project: "my-app" }
+
+  it("upsert writes journal fields and parse reads them back", () => {
+    upsertSessionDoc({ ...base, journal: fields })
+    const doc = readDoc()
+    expect(doc).toContain(
+      [
+        "mode: normal",
+        'journal_entry: "[[Claude/Journal/2026/11/19-Thursday|19-Thursday]]"',
+        'journal_title: "Fix duplicate capture dirs"',
+        'journal_summary: "Tightened the guard."',
+        'journal_tags: "capture-dirs"',
+        'host: "host-a"',
+        'first_prompt_at: "2026-11-19T09:14:00.000Z"',
+      ].join("\n"),
+    )
+    expect(parseSessionJournalFields(doc)).toEqual(fields)
+  })
+
+  it("round-trips empty journal_tags", () => {
+    upsertSessionDoc({ ...base, journal: { ...fields, journal_tags: "" } })
+    expect(parseSessionJournalFields(readDoc())).toEqual({ ...fields, journal_tags: "" })
+  })
+
+  it("later upsert without journal keeps existing fields", () => {
+    upsertSessionDoc({ ...base, journal: fields })
+    upsertSessionDoc({ ...base, events: [{ ts: "2026-11-19T10:00:00Z", type: "stop" }] })
+    upsertSessionDoc({ ...base, mode: "plan" })
+    expect(parseSessionJournalFields(readDoc())).toEqual(fields)
+  })
+
+  it("relocate keeps journal fields", () => {
+    upsertSessionDoc({ ...base, project: "", journal: fields })
+    const newPath = relocateSessionDoc({
+      oldDocPath: `${SESSION_PATH}/no-project/001-aabb1122`,
+      newProject: "my-app",
+      session: defaultSession(),
+    })
+    expect(newPath).toBe(`${SESSION_PATH}/my-app/001-aabb1122`)
+    expect(parseSessionJournalFields(readDoc())).toEqual(fields)
+  })
+
+  it("parse returns null when journal_entry absent", () => {
+    upsertSessionDoc(base)
+    expect(parseSessionJournalFields(readDoc())).toBeNull()
+  })
+
+  it("quotes in summary are neutralised", () => {
+    upsertSessionDoc({ ...base, journal: { ...fields, journal_summary: 'Fixed the "guard" bug' } })
+    const doc = readDoc()
+    expect(doc).toContain(`journal_summary: "Fixed the 'guard' bug"`)
+    expect(parseSessionJournalFields(doc)?.journal_summary).toBe("Fixed the 'guard' bug")
   })
 })
