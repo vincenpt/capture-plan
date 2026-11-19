@@ -110,7 +110,9 @@ export function formatSessionCallout(e: SessionCalloutEntry): string {
   return out.join("\n")
 }
 
-/** Merge a session into an existing callout block (idempotent). */
+/** Merge a session into an existing callout block (idempotent). Returns a new array when it changes
+ *  anything, and the SAME `lines` reference when the session link is already in the block — callers
+ *  (writeJournalEntry) rely on `result === lines` to detect "nothing to write". */
 export function mergeSessionIntoBlock(
   lines: string[],
   block: CalloutBlock,
@@ -143,7 +145,9 @@ export function insertRevisionIntoBlock(
   return out
 }
 
-/** Append the marker to the block's meta line unless it already carries a session marker. */
+/** Append the marker to the block's meta line unless it already carries a session marker. Returns a
+ *  new array when it adds the marker, and the SAME `lines` reference when the meta line already has
+ *  one, so callers can use `result === lines` to detect "unchanged". */
 export function ensureMarkerOnBlock(
   lines: string[],
   block: CalloutBlock,

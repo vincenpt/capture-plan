@@ -40,3 +40,14 @@ describe("project layer overrides user", () => {
     expect(option.source).toBe("project")
   })
 })
+
+describe("derived defaults", () => {
+  it("session.scan_paths default follows the effective session.path", async () => {
+    const output = await runPrintConfig({
+      userToml: '[session]\npath = "Claude/Win/Sessions"\n',
+    })
+    const option = findOption(output.options, "session.scan_paths")
+    expect(option.value).toEqual(["Claude/Win/Sessions"])
+    expect(option.source).toBe("default")
+  })
+})

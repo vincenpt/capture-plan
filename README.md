@@ -326,7 +326,7 @@ scan_paths = ["Claude/laptop/Sessions", "Claude/desktop/Sessions"]
 This host's `path` is always scanned. Missing folders and duplicates are ignored. Single-host setups never need `scan_paths`.
 
 > [!warning] Sync overwrite risk
-> Appending a new entry is safe. Merging into an existing callout rewrites the whole journal file. If another host appended an entry that has not synced to this machine yet, that entry can be lost when the rewritten file syncs back. The existing plan-callout grouping already carries this risk, and it is not mitigated. If an entry goes missing, `/rewrite-journal` rebuilds the day from the session documents.
+> Appending a new entry is safe. Merging into an existing callout rewrites the whole journal file. If another host appended an entry that has not synced to this machine yet, that entry can be lost when the rewritten file syncs back. The same can happen on a single host: a merge (read, then overwrite) by one session can erase an entry that another session on the same host appended between that read and the overwrite. The existing plan-callout grouping already carries this risk, and it is not mitigated. If an entry goes missing, `/rewrite-journal` rebuilds the day from the session documents.
 
 ## Skills
 

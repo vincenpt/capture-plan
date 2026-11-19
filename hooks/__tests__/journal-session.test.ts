@@ -179,6 +179,9 @@ describe("journal-session", () => {
       entry,
     )
     expect(again).toEqual(merged)
+    // Same-reference contract: an unchanged merge returns the input array itself
+    expect(again).toBe(merged)
+    expect(merged).not.toBe(planLines)
   })
 
   it("insertRevisionIntoBlock appends after last > line, not after a blank line", () => {
@@ -198,5 +201,8 @@ describe("journal-session", () => {
       "%%session:zzzzzzzz%%",
     )
     expect(again).toEqual(out)
+    // Same-reference contract: unchanged ⇒ the input array itself
+    expect(again).toBe(out)
+    expect(out).not.toBe(lines)
   })
 })

@@ -10,12 +10,13 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import * as cfg from "../lib/config.ts"
 import { contextHintPath, readContextHintFull } from "../lib/config.ts"
-import { getJournalPathForDate } from "../lib/obsidian.ts"
+import { appendOrCreateCallout, getJournalPathForDate } from "../lib/obsidian.ts"
 import { parseSessionJournalFields } from "../lib/session-doc.ts"
 import {
   type WriteSessionJournalEntryOpts,
   writeSessionJournalEntry,
 } from "../lib/session-journal-entry.ts"
+import { formatJournalRevision } from "../lib/text.ts"
 import type { Config, SessionConfig } from "../lib/types.ts"
 
 type SpawnSyncResult = ReturnType<typeof Bun.spawnSync>
@@ -50,6 +51,8 @@ let calls: string[][]
 let props: Map<string, Map<string, string>>
 /** When true, every fake `append` fails with an `Error:` stdout (both tries in appendToJournal). */
 let failAppend = false
+/** Vault path (no .md) whose next fake `create` fails once with an `Error:` stdout. */
+let failCreateOnce: string | undefined
 const usedSessionIds: string[] = []
 let sessionCounter = 0
 
@@ -81,6 +84,10 @@ function installFakeVault(): void {
     }
     if (command === "create") {
       const p = arg("path=") ?? ""
+      if (failCreateOnce !== undefined && p.replace(/\.md$/, "") === failCreateOnce) {
+        failCreateOnce = undefined
+        return spawnSyncResult({ stdout: "Error: create failed" })
+      }
       mkdirSync(dirname(fileOf(p)), { recursive: true })
       writeFileSync(fileOf(p), arg("content=") ?? "")
       return spawnSyncResult({})
@@ -219,6 +226,7 @@ beforeEach(() => {
 
 afterEach(() => {
   failAppend = false
+  failCreateOnce = undefined
   spawnSpy.mockRestore()
   delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
   for (const id of usedSessionIds.splice(0)) rmSync(contextHintPath(id), { force: true })
@@ -387,6 +395,36 @@ describe("writeSessionJournalEntry", () => {
     })
     expect(await writeSessionJournalEntry(opts)).toBe("written")
     expect(readJournal()).toContain("> Reply from the Stop payload.")
+  })
+
+  it("turn 1 prefers last_assistant_message over a lagging transcript reply", async () => {
+    const opts = setup({
+      transcriptPath: writeTranscript([
+        { role: "user", text: PROMPT },
+        { role: "assistant", text: "Let me look at the guard first." },
+      ]),
+      lastAssistantMessage: "  Final reply from the Stop payload.  ",
+    })
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+    const journal = readJournal()
+    expect(journal).toContain("> Final reply from the Stop payload.")
+    expect(journal).not.toContain("Let me look at the guard first.")
+  })
+
+  it("after turn 1 keeps the transcript's turn-1 reply over the payload", async () => {
+    const opts = setup({
+      transcriptPath: writeTranscript([
+        { role: "user", text: PROMPT },
+        { role: "assistant", text: REPLY },
+        { role: "user", text: "second prompt" },
+        { role: "assistant", text: "Reply to the second prompt." },
+      ]),
+      lastAssistantMessage: "Reply to the second prompt.",
+    })
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+    const journal = readJournal()
+    expect(journal).toContain(`> ${REPLY}`)
+    expect(journal).not.toContain("Reply to the second prompt.")
   })
 
   it("ignores last_assistant_message once a second prompt exists", async () => {
@@ -561,6 +599,100 @@ describe("writeSessionJournalEntry", () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it("seam: plan callout → session entry → done revision stay in one marked callout", async () => {
+    const opts = setup()
+    const marker = `%%session:${opts.sessionId.slice(0, 8)}%%`
+    const title = "Fix capture dirs"
+    const file = join(vaultDir, `${JOURNAL}.md`)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, "# Thursday\n")
+    const planRev = formatJournalRevision(
+      "9:20 AM",
+      "Claude/Plans/x/plan",
+      "plan",
+      "opus",
+      "plan summary",
+      "",
+    )
+    const doneRev = formatJournalRevision(
+      "10:30 AM",
+      "Claude/Plans/x/summary",
+      "done",
+      "opus",
+      "done summary",
+      "",
+    )
+
+    // 1. capture-plan: no callout yet → real formatJournalCallout output (with its `>` spacer) appended
+    await appendOrCreateCallout(
+      title,
+      planRev,
+      "proj",
+      "plan-mode",
+      JOURNAL,
+      vaultDir,
+      undefined,
+      undefined,
+      marker,
+    )
+    expect(readJournal()).toContain(`> \`proj\` · \`plan-mode\` ${marker}\n>\n> - **9:20 AM**`)
+
+    // 2. first Stop: the session entry merges into the plan's callout
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+
+    // 3. capture-done: the done revision lands in the same callout
+    await appendOrCreateCallout(
+      title,
+      doneRev,
+      "proj",
+      "plan-mode",
+      JOURNAL,
+      vaultDir,
+      undefined,
+      undefined,
+      marker,
+    )
+
+    const journal = readJournal()
+    expect(journal).toBe(
+      [
+        "# Thursday",
+        "",
+        "",
+        `> [!plan]+ ${title}`,
+        `> \`proj\` · \`plan-mode\` · \`test-host\` · \`${MODEL}\` ${marker}`,
+        `> [[${opts.sessionDocPath}|session]] · 9:14 AM`,
+        `> ${REPLY}`,
+        "> #e2e-test",
+        ">",
+        "> - **9:20 AM** [[Claude/Plans/x/plan|plan]] `opus`",
+        ">   plan summary",
+        "> - **10:30 AM** [[Claude/Plans/x/summary|done]] `opus`",
+        ">   done summary",
+      ].join("\n"),
+    )
+    expect(journal.split("\n").filter((l) => l.startsWith("> [!"))).toHaveLength(1)
+    expect(journal.split(marker)).toHaveLength(2)
+  })
+
+  it("doc upsert failure → failed; next Stop writes without a second callout or count", async () => {
+    const opts = setup()
+    const jp = `${JOURNAL}.md`
+    failCreateOnce = opts.sessionDocPath
+
+    expect(await writeSessionJournalEntry(opts)).toBe("failed")
+    expect(countCallouts()).toBe(1)
+    expect(parseSessionJournalFields(readDoc(opts.sessionId))).toBeNull()
+    expect(readContextHintFull(opts.sessionId)?.journal_entry_written).toBeUndefined()
+    expect(props.get(jp)?.get("sessions")).toBe("1")
+
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+    expect(countCallouts()).toBe(1)
+    expect(props.get(jp)?.get("sessions")).toBe("1")
+    expect(parseSessionJournalFields(readDoc(opts.sessionId))?.journal_entry).toBe(JOURNAL)
+    expect(readContextHintFull(opts.sessionId)?.journal_entry_written).toBe(true)
   })
 
   it("feature off → disabled, no CLI calls", async () => {

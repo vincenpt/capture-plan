@@ -3,7 +3,7 @@
 
 import { hostname } from "node:os"
 import { join } from "node:path"
-import { getUserConfigDir, recoverStrayKeysFromLayer } from "./lib/config.ts"
+import { getUserConfigDir, recoverStrayKeysFromLayer, sessionScanRoots } from "./lib/config.ts"
 import { type ConfigLayer, type ConfigWarning, PLUGIN_ROOT } from "./lib/types.ts"
 import { loadToml } from "./shared.ts"
 
@@ -81,6 +81,7 @@ const KEYS: KeyDef[] = [
     key: "session.scan_paths",
     table: "session",
     field: "scan_paths",
+    // Placeholder: replaced below by sessionScanRoots() of the effective session.path
     defaultValue: ["Claude/Sessions"],
   },
   { key: "context_cap", field: "context_cap", defaultValue: null },
@@ -124,6 +125,13 @@ const options: ConfigEntry[] = KEYS.map(({ key, table, field, flatKey, defaultVa
 
   return { key, value, source }
 })
+
+// Unset scan_paths scans only this host's session folder: show the effective session.path as the default
+const scanPaths = options.find((o) => o.key === "session.scan_paths")
+const sessionPath = options.find((o) => o.key === "session.path")?.value
+if (scanPaths?.source === "default" && typeof sessionPath === "string") {
+  scanPaths.value = sessionScanRoots({ path: sessionPath })
+}
 
 console.log(
   JSON.stringify({

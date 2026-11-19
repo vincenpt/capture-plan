@@ -671,6 +671,16 @@ function nextUserEntryText(entries: TranscriptEntry[], i: number): string {
   return ""
 }
 
+/** User-entry prefixes that are harness output, not typed prompts: bash mode (`!cmd`) input/output,
+ *  background-task notifications, and `#` memory input. */
+const NON_PROMPT_PREFIXES = [
+  "<bash-input>",
+  "<bash-stdout>",
+  "<bash-stderr>",
+  "<task-notification>",
+  "<user-memory-input>",
+]
+
 /** Typed prompt text for a real user prompt at index `i`: system-reminder spans stripped, slash commands rendered as `/name args`. Returns "" for anything that is not a real prompt (including local slash commands and interrupt markers). */
 function realPromptText(entries: TranscriptEntry[], i: number): string {
   const entry = entries[i]
@@ -680,6 +690,7 @@ function realPromptText(entries: TranscriptEntry[], i: number): string {
   const raw = getUserEntryText(entry).replace(SYSTEM_REMINDER_RE, "").trim()
   if (!raw || raw.startsWith("<local-command-") || raw.startsWith("Caveat:")) return ""
   if (raw.startsWith("[Request interrupted")) return ""
+  if (NON_PROMPT_PREFIXES.some((p) => raw.startsWith(p))) return ""
   const name = raw.match(SLASH_COMMAND_NAME_RE)?.[1]
   if (name) {
     // Local-only commands (/clear, /model, ...) are followed by a <local-command-stdout> entry and get no model turn

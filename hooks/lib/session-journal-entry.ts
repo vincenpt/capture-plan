@@ -55,7 +55,8 @@ export interface WriteSessionJournalEntryOpts {
   /** Vault path of the session document (no .md); undefined when SessionStart never resolved one. */
   sessionDocPath: string | undefined
   transcriptPath: string | null
-  /** `last_assistant_message` from the Stop payload: fallback reply when the transcript has none yet. */
+  /** `last_assistant_message` from the Stop payload: preferred as the reply while the session is on turn 1
+   *  (the transcript can lag behind it); ignored once a second real prompt exists. */
   lastAssistantMessage?: string
   /** Vault filesystem root for reading the journal; resolved via the CLI when omitted, CLI `read` used when null. */
   vaultPath?: string | null
@@ -176,10 +177,12 @@ export async function writeSessionJournalEntry(
     const entries = parseTranscript(o.transcriptPath)
     const exchange = extractFirstExchange(entries)
     if (!exchange) return "pending"
-    let reply = exchange.reply.trim()
+    // Fast path: on turn 1 the Stop payload's last_assistant_message is turn 1's final reply, and the
+    // transcript may still lag behind it. Later Stops answer later prompts, so use the transcript.
+    const isTurnOne = countRealPrompts(entries, 2) < 2
+    let reply = (isTurnOne ? o.lastAssistantMessage?.trim() : "") || exchange.reply.trim()
     // Turn 1 had no assistant text (interrupted): recover from the first later turn that has some.
     if (!reply) reply = extractLaterTurnReply(entries).trim()
-    if (!reply && countRealPrompts(entries, 2) < 2) reply = o.lastAssistantMessage?.trim() ?? ""
     if (!reply) return "pending"
 
     // Bounded retry: after MAX_SUMMARY_ATTEMPTS Haiku failures, stop calling it and use a fallback

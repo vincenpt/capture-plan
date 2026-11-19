@@ -870,6 +870,31 @@ describe("extractFirstExchange", () => {
     expect(extractFirstExchange(entries)?.prompt).toBe("real prompt")
   })
 
+  it("skips bash-mode and notification entries as prompts", () => {
+    const user = (content: string) => humanEntry({ message: { role: "user", content } })
+    const entries: TranscriptEntry[] = [
+      user("<bash-input>git status</bash-input>"),
+      user("<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>"),
+      user("<user-memory-input>remember tabs</user-memory-input>"),
+      user("fix the loader"),
+      assistantEntry({
+        message: { role: "assistant", content: [{ type: "text", text: "working" }] },
+      }),
+      user(
+        "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>",
+      ),
+      assistantEntry({
+        message: { role: "assistant", content: [{ type: "text", text: "loader fixed" }] },
+      }),
+    ]
+    expect(extractFirstExchange(entries)).toEqual({
+      prompt: "fix the loader",
+      promptAt: "2026-03-30T14:01:00.000Z",
+      reply: "loader fixed",
+    })
+    expect(countRealPrompts(entries)).toBe(1)
+  })
+
   it("returns null with no real prompt", () => {
     expect(extractFirstExchange([assistantEntry()])).toBeNull()
     expect(extractFirstExchange([])).toBeNull()
