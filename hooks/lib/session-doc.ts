@@ -143,11 +143,20 @@ function formatJournalLines(j: SessionJournalFields): string[] {
   ]
 }
 
-/** Parse journal fields from raw frontmatter text; null unless journal_entry is present. */
+/** Parse journal fields from raw frontmatter text; null unless journal_entry is present. Accepts the
+ *  double-quoted form this module writes and the single-quoted / plain scalars Obsidian writes back
+ *  after `property:set`, a UI edit or a Bases inline edit (cf. parseStateFromFrontmatter). */
 function parseJournalFromFm(fm: string): SessionJournalFields | null {
   const get = (key: string): string | undefined => {
-    const m = fm.match(new RegExp(`^${key}:[ \t]*"(.*)"[ \t]*$`, "m"))
-    return m ? m[1].replace(/\\\\/g, "\\") : undefined
+    // Double-quoted (quoteYaml): only `\\` is escaped
+    const quoted = fm.match(new RegExp(`^${key}:[ \t]*"(.*)"[ \t]*$`, "m"))
+    if (quoted) return quoted[1].replace(/\\\\/g, "\\")
+    // Single-quoted (YAML): `''` is an escaped quote
+    const single = fm.match(new RegExp(`^${key}:[ \t]*'(.*)'[ \t]*$`, "m"))
+    if (single) return single[1].replace(/''/g, "'")
+    // Plain scalar: no escapes
+    const plain = fm.match(new RegExp(`^${key}:[ \t]*(.*?)[ \t]*$`, "m"))
+    return plain ? plain[1] : undefined
   }
   const entry = get("journal_entry")?.match(/^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/)
   if (!entry) return null

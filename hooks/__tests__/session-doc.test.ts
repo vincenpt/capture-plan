@@ -486,6 +486,38 @@ describe("session journal fields", () => {
     expect(parseSessionJournalFields(readDoc())).toEqual(fields)
   })
 
+  it("reads plain-scalar values written back by Obsidian (property:set / UI edit)", () => {
+    const doc = [
+      "---",
+      "type: session",
+      'journal_entry: "[[Claude/Journal/2026/11/19-Thursday|19-Thursday]]"',
+      "journal_title: Fix duplicate capture dirs",
+      "journal_summary: Moved C:\\dev and fixed it.",
+      "journal_tags: capture-dirs",
+      "host: 'host-a'",
+      "first_prompt_at: 2026-11-19T09:14:00.000Z",
+      "---",
+    ].join("\n")
+    expect(parseSessionJournalFields(doc)).toEqual({
+      ...fields,
+      // Plain scalars carry no escapes: backslashes are kept as-is
+      journal_summary: "Moved C:\\dev and fixed it.",
+    })
+  })
+
+  it("keeps plain-scalar journal fields across a later upsert", () => {
+    upsertSessionDoc({ ...base, journal: fields })
+    const unquoted = readDoc()
+      .replace('journal_title: "Fix duplicate capture dirs"', "journal_title: Edited title")
+      .replace('host: "host-a"', "host: host-a")
+    writeFileSync(docFile("my-app"), unquoted)
+    upsertSessionDoc({ ...base, events: [{ ts: "2026-11-19T10:00:00Z", type: "stop" }] })
+    expect(parseSessionJournalFields(readDoc())).toEqual({
+      ...fields,
+      journal_title: "Edited title",
+    })
+  })
+
   it("parses a partial doc with only journal_entry", () => {
     const doc = [
       "---",
