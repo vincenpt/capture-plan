@@ -651,6 +651,59 @@ function getUserEntryText(entry: TranscriptEntry): string {
 
 const SLASH_COMMAND_NAME_RE = /<command-name>\/?([^<\s]+)<\/command-name>/
 const SLASH_COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/
+const SYSTEM_REMINDER_RE = /<system-reminder>[\s\S]*?<\/system-reminder>/g
+
+/** First real user prompt and Claude's final reply to it. */
+export interface FirstExchange {
+  prompt: string
+  promptAt?: string
+  reply: string
+}
+
+/** Typed prompt text for a real user prompt: system-reminder spans stripped, slash commands rendered as `/name args`. Returns "" for anything that is not a real prompt. */
+function realPromptText(entry: TranscriptEntry): string {
+  if (entry.isSidechain || entry.isMeta === true || entry.isCompactSummary === true) return ""
+  const raw = getUserEntryText(entry).replace(SYSTEM_REMINDER_RE, "").trim()
+  if (!raw || raw.startsWith("<local-command-") || raw.startsWith("Caveat:")) return ""
+  const name = raw.match(SLASH_COMMAND_NAME_RE)?.[1]
+  if (name) {
+    const args = raw.match(SLASH_COMMAND_ARGS_RE)?.[1]?.trim() ?? ""
+    return args ? `/${name} ${args}` : `/${name}`
+  }
+  return raw
+}
+
+/** Join the text blocks of a non-sidechain assistant entry, or "" when it has none. */
+function assistantEntryText(entry: TranscriptEntry): string {
+  if (entry.isSidechain) return ""
+  return getContentBlocks(entry)
+    .filter((b) => b.type === "text" && b.text)
+    .map((b) => b.text)
+    .join("\n\n")
+}
+
+/** Extract the first real user prompt and Claude's final reply within that turn (up to the next real prompt). Returns null when there is no real prompt. */
+export function extractFirstExchange(entries: TranscriptEntry[]): FirstExchange | null {
+  const promptIdx = entries.findIndex((e) => realPromptText(e) !== "")
+  const promptEntry = entries[promptIdx]
+  if (promptIdx === -1 || !promptEntry) return null
+
+  let reply = ""
+  for (let i = promptIdx + 1; i < entries.length; i++) {
+    const entry = entries[i]
+    if (!entry) continue
+    if (realPromptText(entry) !== "") break
+    const text = assistantEntryText(entry)
+    if (text) reply = text
+  }
+
+  const promptAt = promptEntry.timestamp
+  return {
+    prompt: realPromptText(promptEntry),
+    ...(promptAt !== undefined ? { promptAt } : {}),
+    reply,
+  }
+}
 
 /** Find the next assistant turn's text after entry index `i`. */
 function nextAssistantText(entries: TranscriptEntry[], i: number): string {
