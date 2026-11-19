@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
+import { SESSION_SYSTEM_PROMPT } from "./prompts.ts"
 import { debugLog, filterNoiseTags } from "./text.ts"
 import {
   type BasesConfig,
@@ -326,22 +327,8 @@ export function sessionScanRoots(session: SessionConfig): string[] {
 
 const SUMMARIZE_TIMEOUT_MS = 30_000
 
-/** Summarize content using Claude Haiku, returning a short summary and comma-separated tags. Falls back to text extraction on failure or timeout. */
-export async function summarizeWithClaude(
-  content: string,
-  systemPrompt: string,
-): Promise<{ summary: string; tags: string }> {
-  if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
-    const stub = content
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-    return { summary: stub || "Mock summary", tags: "e2e-test" }
-  }
-
-  let summary = ""
-  let tags = ""
-
+/** Run Claude Haiku once with the given system prompt. Returns trimmed stdout, or null on non-zero exit, timeout, "not logged in", or empty output. */
+async function runHaiku(content: string, systemPrompt: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(
       [
@@ -374,13 +361,34 @@ export async function summarizeWithClaude(
       })(),
       timeout,
     ])
-    if (result.exitCode === 0 && !result.output.toLowerCase().includes("not logged in")) {
-      const lines = result.output.trim().split("\n").filter(Boolean)
-      if (lines.length >= 1) summary = lines[0].trim()
-      if (lines.length >= 2) tags = filterNoiseTags(lines[lines.length - 1].trim())
-    }
+    if (result.exitCode !== 0 || result.output.toLowerCase().includes("not logged in")) return null
+    return result.output.trim() || null
   } catch {
-    /* fallback below */
+    return null
+  }
+}
+
+/** Summarize content using Claude Haiku, returning a short summary and comma-separated tags. Falls back to text extraction on failure or timeout. */
+export async function summarizeWithClaude(
+  content: string,
+  systemPrompt: string,
+): Promise<{ summary: string; tags: string }> {
+  if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
+    const stub = content
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+    return { summary: stub || "Mock summary", tags: "e2e-test" }
+  }
+
+  let summary = ""
+  let tags = ""
+
+  const output = await runHaiku(content, systemPrompt)
+  if (output !== null) {
+    const lines = output.split("\n").filter(Boolean)
+    if (lines.length >= 1) summary = lines[0].trim()
+    if (lines.length >= 2) tags = filterNoiseTags(lines[lines.length - 1].trim())
   }
 
   if (!summary) {
@@ -395,6 +403,53 @@ export async function summarizeWithClaude(
   if (!tags) tags = ""
   summary = summary.replace(/\n/g, " ").trim()
   return { summary, tags }
+}
+
+/** Title, summary and tags for a session journal entry. */
+export interface SessionSummary {
+  title: string
+  summary: string
+  tags: string
+}
+
+const SESSION_LABEL_RE = /^(?:title|summary|tags)\s*:\s*/i
+
+/** Parse the three-line Haiku session output. Returns null when there are fewer than two non-empty lines. */
+export function parseSessionSummaryOutput(output: string): SessionSummary | null {
+  const lines = output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (lines.length < 2) return null
+  const clean = (l: string) => l.replace(SESSION_LABEL_RE, "").trim()
+  return {
+    title: clean(lines[0]).slice(0, 60),
+    summary: clean(lines[1]).slice(0, 200),
+    tags: lines[2] ? filterNoiseTags(clean(lines[2])) : "",
+  }
+}
+
+/** Summarise a session from its initial prompt and first reply. Returns null when Haiku fails, so callers can retry later. */
+export async function summarizeSession(
+  prompt: string,
+  reply: string,
+): Promise<SessionSummary | null> {
+  if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
+    return {
+      title: prompt.slice(0, 60),
+      summary:
+        reply
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 200) || "Mock summary",
+      tags: "e2e-test",
+    }
+  }
+  const output = await runHaiku(
+    `Initial prompt:\n${prompt.slice(0, 2000)}\n\nFirst reply:\n${reply.slice(0, 3000)}`,
+    SESSION_SYSTEM_PROMPT,
+  )
+  return output === null ? null : parseSessionSummaryOutput(output)
 }
 
 const DEFAULT_CONTEXT_CAP = 200_000

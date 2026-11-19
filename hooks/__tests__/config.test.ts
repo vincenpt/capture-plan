@@ -9,9 +9,11 @@ import {
   getUserConfigDir,
   isSessionJournalEnabled,
   loadConfig,
+  parseSessionSummaryOutput,
   projectSlug,
   resolveHostLabel,
   sessionScanRoots,
+  summarizeSession,
   userGlobalConfigPath,
 } from "../lib/config.ts"
 
@@ -346,5 +348,53 @@ describe("loadConfig – session journal keys", () => {
     )
     expect(cfg.session.host_label).toBe("wsl")
     expect(cfg.session.scan_paths).toEqual(["A/B"])
+  })
+})
+
+describe("session summary", () => {
+  preserveEnv("CAPTURE_PLAN_MOCK_SUMMARIZE")
+
+  it("parses three lines", () => {
+    expect(
+      parseSessionSummaryOutput("Fix capture dirs\nTightened the Stop guard.\ncapture-dirs, hooks\n"),
+    ).toEqual({
+      title: "Fix capture dirs",
+      summary: "Tightened the Stop guard.",
+      tags: "capture-dirs,hooks",
+    })
+  })
+
+  it("strips leading labels", () => {
+    expect(parseSessionSummaryOutput("Title: A\nSummary: B.\nTags: x")).toEqual({
+      title: "A",
+      summary: "B.",
+      tags: "x",
+    })
+  })
+
+  it("returns null on one line or empty", () => {
+    expect(parseSessionSummaryOutput("only a title")).toBeNull()
+    expect(parseSessionSummaryOutput("")).toBeNull()
+  })
+
+  it("yields empty tags when the third line is absent", () => {
+    expect(parseSessionSummaryOutput("T\nS.")?.tags).toBe("")
+  })
+
+  it("truncates title to 60 and summary to 200", () => {
+    const parsed = parseSessionSummaryOutput(`${"t".repeat(100)}\n${"s".repeat(300)}\nx`)
+    expect(parsed?.title).toHaveLength(60)
+    expect(parsed?.summary).toHaveLength(200)
+  })
+
+  it("mock mode returns deterministic summary", async () => {
+    process.env.CAPTURE_PLAN_MOCK_SUMMARIZE = "1"
+    const result = await summarizeSession("fix the bug", "fixed\n  it")
+    expect(result).toEqual({ title: "fix the bug", summary: "fixed it", tags: "e2e-test" })
+  })
+
+  it("mock mode falls back to Mock summary for an empty reply", async () => {
+    process.env.CAPTURE_PLAN_MOCK_SUMMARIZE = "1"
+    expect((await summarizeSession("p", ""))?.summary).toBe("Mock summary")
   })
 })
