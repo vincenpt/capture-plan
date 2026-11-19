@@ -464,4 +464,24 @@ describe("session journal fields", () => {
     expect(doc).toContain(`journal_summary: "Fixed the 'guard' bug"`)
     expect(parseSessionJournalFields(doc)?.journal_summary).toBe("Fixed the 'guard' bug")
   })
+
+  it("escapes backslashes so values round-trip exactly", () => {
+    const summary = String.raw`Moved C:\dev and fixed \d+ regex`
+    upsertSessionDoc({ ...base, journal: { ...fields, journal_summary: summary } })
+    const doc = readDoc()
+    expect(doc).toContain(String.raw`journal_summary: "Moved C:\\dev and fixed \\d+ regex"`)
+    expect(parseSessionJournalFields(doc)?.journal_summary).toBe(summary)
+  })
+
+  it("parses a partial doc with only journal_entry", () => {
+    const doc = ['---', "type: session", 'journal_entry: "[[Claude/Journal/2026/11/19-Thursday|19-Thursday]]"', '---',  ].join("\n")
+    expect(parseSessionJournalFields(doc)).toEqual({
+      journal_entry: "Claude/Journal/2026/11/19-Thursday",
+      journal_title: "",
+      journal_summary: "",
+      journal_tags: "",
+      host: "",
+      first_prompt_at: "",
+    })
+  })
 })

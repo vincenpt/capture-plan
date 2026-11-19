@@ -127,7 +127,7 @@ interface SessionFmFields {
 
 /** Quote a scalar for double-quoted YAML, neutralising embedded quotes and line breaks. */
 function quoteYaml(value: string): string {
-  return `"${value.replace(/"/g, "'").replace(/\r?\n/g, " ")}"`
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, "'").replace(/\r?\n/g, " ")}"`
 }
 
 /** Format journal-entry frontmatter lines. */
@@ -147,7 +147,7 @@ function formatJournalLines(j: SessionJournalFields): string[] {
 function parseJournalFromFm(fm: string): SessionJournalFields | null {
   const get = (key: string): string | undefined => {
     const m = fm.match(new RegExp(`^${key}:[ \t]*"(.*)"[ \t]*$`, "m"))
-    return m ? m[1] : undefined
+    return m ? m[1].replace(/\\\\/g, "\\") : undefined
   }
   const entry = get("journal_entry")?.match(/^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/)
   if (!entry) return null
