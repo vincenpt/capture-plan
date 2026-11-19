@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // print-config.ts — Print full plugin configuration with per-option provenance
 
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { getUserConfigDir, recoverStrayKeysFromLayer } from "./lib/config.ts"
 import { type ConfigLayer, type ConfigWarning, PLUGIN_ROOT } from "./lib/types.ts"
@@ -68,6 +69,19 @@ const KEYS: KeyDef[] = [
     table: "session",
     field: "prompt_max_chars",
     defaultValue: null,
+  },
+  { key: "session.journal", table: "session", field: "journal", defaultValue: false },
+  {
+    key: "session.host_label",
+    table: "session",
+    field: "host_label",
+    defaultValue: hostname().split(".")[0],
+  },
+  {
+    key: "session.scan_paths",
+    table: "session",
+    field: "scan_paths",
+    defaultValue: ["Claude/Sessions"],
   },
   { key: "context_cap", field: "context_cap", defaultValue: null },
   { key: "superpowers_spec_pattern", field: "superpowers_spec_pattern", defaultValue: null },

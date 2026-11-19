@@ -1,7 +1,7 @@
 // config.ts — Config loading, context hints, version detection, transcript discovery
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { homedir, platform, tmpdir } from "node:os"
+import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
 import { debugLog, filterNoiseTags } from "./text.ts"
@@ -270,6 +270,14 @@ export async function loadConfig(cwd?: string): Promise<Config> {
     path: sessionPath,
     prompt_max_chars: promptMaxChars,
     enabled: sessionEnabled,
+    journal: deepSession.journal === true,
+  }
+  if (typeof deepSession.host_label === "string" && deepSession.host_label) {
+    session.host_label = deepSession.host_label
+  }
+  const rawScanPaths = deepSession.scan_paths
+  if (Array.isArray(rawScanPaths) && rawScanPaths.every((p) => typeof p === "string")) {
+    session.scan_paths = rawScanPaths as string[]
   }
 
   // Resolve bases config: deep-merge [bases] tables across cascade layers.
@@ -298,6 +306,22 @@ export async function loadConfig(cwd?: string): Promise<Config> {
     capture_skills: captureSkills,
     warnings: warnings.length > 0 ? warnings : undefined,
   }
+}
+
+/** True when session documents and the per-session journal timeline are both enabled. */
+export function isSessionJournalEnabled(config: Config): boolean {
+  return config.session.enabled === true && config.session.journal === true
+}
+
+/** Host label for journal entries: `host_label` if set, else the short hostname. */
+export function resolveHostLabel(session: SessionConfig): string {
+  return session.host_label || hostname().split(".")[0]
+}
+
+/** Vault-relative session folders to scan: `path` plus `scan_paths`, normalised and de-duplicated. */
+export function sessionScanRoots(session: SessionConfig): string[] {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "")
+  return [...new Set([session.path, ...(session.scan_paths ?? [])].map(norm))]
 }
 
 const SUMMARIZE_TIMEOUT_MS = 30_000

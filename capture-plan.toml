@@ -50,3 +50,6 @@ capture_skills = ["simplify"]
 # enabled = false
 # path = "Claude/Sessions"
 # prompt_max_chars = 1000
+# journal = false          # also write a per-session timeline entry in the daily journal
+# host_label = "laptop"    # label for this machine in journal entries (default: short hostname)
+# scan_paths = []          # extra session folders to scan (e.g. another machine's vault path)

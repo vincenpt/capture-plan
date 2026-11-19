@@ -16,6 +16,12 @@ export interface SessionConfig {
   path: string
   prompt_max_chars?: number
   enabled?: boolean
+  /** When true (and `enabled`), journal entries are written as per-session timeline callouts. */
+  journal?: boolean
+  /** Label identifying this machine in journal entries; defaults to the short hostname. */
+  host_label?: string
+  /** Extra vault-relative session folders (e.g. other machines) scanned alongside `path`. */
+  scan_paths?: string[]
 }
 
 /** Configuration for plugin-managed Obsidian Bases (.base database views). */

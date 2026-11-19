@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { homedir, hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   claudeConfigDir,
   DEFAULT_CONFIG,
   findTranscriptPath,
   getUserConfigDir,
+  isSessionJournalEnabled,
   loadConfig,
   projectSlug,
+  resolveHostLabel,
+  sessionScanRoots,
   userGlobalConfigPath,
 } from "../lib/config.ts"
 
@@ -297,5 +300,51 @@ describe("loadConfig – stray top-level scalar recovery", () => {
     )
     const config = await loadConfig(dir)
     expect(config.superpowers_plan_pattern).toBe("/sp-plans/")
+  })
+})
+
+describe("loadConfig – session journal keys", () => {
+  it("session.journal resolves true only when explicitly set", async () => {
+    const on = await loadConfig(
+      makeProjectDir("sj-on", "[session]\nenabled = true\njournal = true\n"),
+    )
+    expect(on.session.journal).toBe(true)
+    expect(isSessionJournalEnabled(on)).toBe(true)
+    const off = await loadConfig(makeProjectDir("sj-off", "[session]\nenabled = true\n"))
+    expect(off.session.journal).toBe(false)
+    expect(isSessionJournalEnabled(off)).toBe(false)
+  })
+
+  it("journal without enabled is not active", () => {
+    expect(
+      isSessionJournalEnabled({ ...DEFAULT_CONFIG, session: { path: "S", journal: true } }),
+    ).toBe(false)
+  })
+
+  it("resolveHostLabel prefers host_label, else short hostname", () => {
+    expect(resolveHostLabel({ path: "S", host_label: "laptop" })).toBe("laptop")
+    expect(resolveHostLabel({ path: "S" })).toBe(hostname().split(".")[0])
+  })
+
+  it("sessionScanRoots dedupes and always includes path", () => {
+    expect(
+      sessionScanRoots({
+        path: "Claude/Win/Sessions",
+        scan_paths: ["Claude\\Win\\Sessions", "Claude/WSL/Sessions/"],
+      }),
+    ).toEqual(["Claude/Win/Sessions", "Claude/WSL/Sessions"])
+  })
+
+  it("non-array scan_paths is ignored", async () => {
+    const cfg = await loadConfig(makeProjectDir("sj-scan-bad", '[session]\nscan_paths = "x"\n'))
+    expect(cfg.session.scan_paths).toBeUndefined()
+  })
+
+  it("reads host_label and scan_paths", async () => {
+    const cfg = await loadConfig(
+      makeProjectDir("sj-scan", '[session]\nhost_label = "wsl"\nscan_paths = ["A/B"]\n'),
+    )
+    expect(cfg.session.host_label).toBe("wsl")
+    expect(cfg.session.scan_paths).toEqual(["A/B"])
   })
 })

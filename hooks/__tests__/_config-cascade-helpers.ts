@@ -4,7 +4,7 @@
 // so tests can assert effective value AND provenance for every config option.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ConfigWarning } from "../lib/types.ts"
 
@@ -136,6 +136,33 @@ export const EXPECTED_OPTIONS: OptionSpec[] = [
     pluginSample: 1000,
     userSample: 2000,
     projectSample: 3000,
+  },
+  {
+    key: "session.journal",
+    table: "session",
+    field: "journal",
+    defaultValue: false,
+    pluginSample: true,
+    userSample: false,
+    projectSample: true,
+  },
+  {
+    key: "session.host_label",
+    table: "session",
+    field: "host_label",
+    defaultValue: hostname().split(".")[0],
+    pluginSample: "plugin-host",
+    userSample: "user-host",
+    projectSample: "project-host",
+  },
+  {
+    key: "session.scan_paths",
+    table: "session",
+    field: "scan_paths",
+    defaultValue: ["Claude/Sessions"],
+    pluginSample: ["plugin/sessions"],
+    userSample: ["user/sessions"],
+    projectSample: ["project/sessions"],
   },
   {
     key: "context_cap",
