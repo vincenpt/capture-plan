@@ -511,6 +511,47 @@ describe("writeSessionJournalEntry", () => {
     }
   })
 
+  it("after 3 summariser failures the 4th Stop writes a fallback entry without Haiku", async () => {
+    const prompt = `Fix   the\n\tduplicate capture dirs ${"x".repeat(80)}`
+    const reply = `Tightened\n\n the guard. ${"y".repeat(250)}`
+    const opts = setup({
+      transcriptPath: writeTranscript([
+        { role: "user", text: prompt },
+        { role: "assistant", text: reply },
+      ]),
+    })
+    const spy = spyOn(cfg, "summarizeSession").mockResolvedValue(null)
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        expect(await writeSessionJournalEntry(opts)).toBe("failed")
+        expect(readContextHintFull(opts.sessionId)?.journal_attempts).toBe(attempt)
+      }
+      expect(spy).toHaveBeenCalledTimes(3)
+      expect(readJournal()).toBe("")
+
+      expect(await writeSessionJournalEntry(opts)).toBe("written")
+      expect(spy).toHaveBeenCalledTimes(3)
+
+      const title = prompt.replace(/\s+/g, " ").slice(0, 60)
+      const summary = reply.replace(/\s+/g, " ").slice(0, 200)
+      expect(title).toBe(`Fix the duplicate capture dirs ${"x".repeat(29)}`)
+      const journal = readJournal()
+      expect(journal).toContain(`> [!session]+ 9:14 AM · ${title}\n`)
+      // No tags ⇒ the summary is the callout's last line
+      expect(journal.endsWith(`|session]]\n> ${summary}`)).toBe(true)
+      expect(parseSessionJournalFields(readDoc(opts.sessionId))).toMatchObject({
+        journal_title: title,
+        journal_summary: summary,
+        journal_tags: "",
+      })
+      expect(readContextHintFull(opts.sessionId)?.journal_entry_written).toBe(true)
+      expect(await writeSessionJournalEntry(opts)).toBe("already-written")
+      expect(countCallouts()).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it("a thrown error is contained → failed", async () => {
     const opts = setup()
     const spy = spyOn(cfg, "summarizeSession").mockRejectedValueOnce(new Error("boom"))

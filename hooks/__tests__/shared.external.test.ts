@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { summarizeSession } from "../lib/config.ts"
 import {
   appendToJournal,
   createVaultNote,
@@ -303,6 +304,55 @@ describe("summarizeWithClaude", () => {
     const result = await summarizeWithClaude("content", "system prompt")
     expect(result.summary).toBe("Summary line")
     expect(result.tags).toBe("final-tag")
+  })
+})
+
+// ---- Haiku timeouts ----
+
+describe("Haiku timeouts", () => {
+  let spawnSpy: ReturnType<typeof spyOn>
+  let timerSpy: ReturnType<typeof spyOn>
+  let delays: number[]
+  const savedMock = process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
+
+  beforeEach(() => {
+    delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
+    delays = []
+    // A process that never exits: only the timeout can settle the race
+    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
+      stdout: new ReadableStream({ start() {} }),
+      stderr: new ReadableStream({ start() {} }),
+      exited: new Promise<number>(() => {}),
+      kill: () => {},
+      pid: 1234,
+    } as unknown as SpawnResult)
+    // Record each timer's delay and fire it immediately
+    timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: () => void,
+      ms?: number,
+    ) => {
+      delays.push(ms ?? 0)
+      handler()
+      return 0
+    }) as unknown as typeof setTimeout)
+  })
+
+  afterEach(() => {
+    timerSpy.mockRestore()
+    spawnSpy.mockRestore()
+    if (savedMock === undefined) delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
+    else process.env.CAPTURE_PLAN_MOCK_SUMMARIZE = savedMock
+  })
+
+  it("summarizeSession times out after 15 s and returns null", async () => {
+    expect(await summarizeSession("prompt", "reply")).toBeNull()
+    expect(delays).toEqual([15_000])
+  })
+
+  it("summarizeWithClaude keeps its 30 s timeout and falls back", async () => {
+    const result = await summarizeWithClaude("Fallback content", "system prompt")
+    expect(delays).toEqual([30_000])
+    expect(result).toEqual({ summary: "Fallback content", tags: "" })
   })
 })
 

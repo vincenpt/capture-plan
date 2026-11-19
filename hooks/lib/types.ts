@@ -139,6 +139,9 @@ export interface ContextHint {
   captured_sp_title?: string
   /** Cache of the session doc's durable `journal_entry` marker: set once the session's journal timeline entry is written, so later Stops skip the vault read. */
   journal_entry_written?: boolean
+  /** Number of Stops whose session-summary Haiku call failed; once it reaches the retry limit the
+   *  journal entry is written with a text-extraction fallback instead of calling Haiku again. */
+  journal_attempts?: number
 }
 
 /** ContextHint keys forming the re-capture watermark. Single source of truth:
@@ -170,6 +173,7 @@ export type ContextHintPatch = Partial<
     | "session_doc_path"
     | "bases_synced"
     | "journal_entry_written"
+    | "journal_attempts"
     | (typeof WATERMARK_KEYS)[number]
   >
 >

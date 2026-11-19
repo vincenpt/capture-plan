@@ -15,6 +15,7 @@ import {
   readContextHint,
   readContextHintFull,
   resolveHostLabel,
+  type SessionSummary,
   summarizeSession,
   upsertContextHint,
 } from "./config.ts"
@@ -127,6 +128,20 @@ function writeJournalEntry(
   return true
 }
 
+/** Haiku session-summary failures tolerated before the entry is written with a fallback summary. */
+const MAX_SUMMARY_ATTEMPTS = 3
+
+/** Text-extraction summary used once Haiku has failed MAX_SUMMARY_ATTEMPTS times: whitespace-collapsed
+ *  prompt (≤ 60 chars) as title, whitespace-collapsed reply (≤ 200 chars) as summary, no tags. */
+function fallbackSessionSummary(prompt: string, reply: string): SessionSummary {
+  const collapse = (s: string) => s.replace(/\s+/g, " ").trim()
+  return {
+    title: collapse(prompt).slice(0, 60),
+    summary: collapse(reply).slice(0, 200),
+    tags: "",
+  }
+}
+
 /** Count non-overlapping occurrences of `needle` in `haystack`. */
 function countOccurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1
@@ -143,7 +158,8 @@ export async function writeSessionJournalEntry(
     if (!isSessionJournalEnabled(config)) return "disabled"
     if (isDevSessionInPluginRepo(o.cwd, PLUGIN_ROOT, IS_DEV_MODE)) return "disabled"
 
-    if (readContextHintFull(sessionId)?.journal_entry_written) return "already-written"
+    const hint = readContextHintFull(sessionId)
+    if (hint?.journal_entry_written) return "already-written"
 
     const markWritten = () =>
       upsertContextHint(sessionId, { journal_entry_written: true }, { session_enabled: true })
@@ -166,9 +182,18 @@ export async function writeSessionJournalEntry(
     if (!reply && countRealPrompts(entries, 2) < 2) reply = o.lastAssistantMessage?.trim() ?? ""
     if (!reply) return "pending"
 
-    const summary = await summarizeSession(exchange.prompt, reply)
+    // Bounded retry: after MAX_SUMMARY_ATTEMPTS Haiku failures, stop calling it and use a fallback
+    const attempts = hint?.journal_attempts ?? 0
+    const summary =
+      attempts >= MAX_SUMMARY_ATTEMPTS
+        ? fallbackSessionSummary(exchange.prompt, reply)
+        : await summarizeSession(exchange.prompt, reply)
     if (!summary) {
-      debugLog(`Session journal: summariser failed for ${sessionId}, will retry\n`, DEBUG_LOG)
+      upsertContextHint(sessionId, { journal_attempts: attempts + 1 }, { session_enabled: true })
+      debugLog(
+        `Session journal: summariser failed for ${sessionId} (attempt ${attempts + 1}/${MAX_SUMMARY_ATTEMPTS}), will retry\n`,
+        DEBUG_LOG,
+      )
       return "failed"
     }
 

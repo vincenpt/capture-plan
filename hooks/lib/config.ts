@@ -326,9 +326,16 @@ export function sessionScanRoots(session: SessionConfig): string[] {
 }
 
 const SUMMARIZE_TIMEOUT_MS = 30_000
+/** Session-summary budget: shorter than SUMMARIZE_TIMEOUT_MS so it plus the done capture's own
+ *  summarizeWithClaude call fit inside the 60 s Stop hook timeout. */
+const SESSION_SUMMARY_TIMEOUT_MS = 15_000
 
 /** Run Claude Haiku once with the given system prompt. Returns trimmed stdout, or null on non-zero exit, timeout, "not logged in", or empty output. */
-async function runHaiku(content: string, systemPrompt: string): Promise<string | null> {
+async function runHaiku(
+  content: string,
+  systemPrompt: string,
+  timeoutMs: number = SUMMARIZE_TIMEOUT_MS,
+): Promise<string | null> {
   try {
     const proc = Bun.spawn(
       [
@@ -351,7 +358,7 @@ async function runHaiku(content: string, systemPrompt: string): Promise<string |
       setTimeout(() => {
         proc.kill()
         reject(new Error("summarize timed out"))
-      }, SUMMARIZE_TIMEOUT_MS)
+      }, timeoutMs)
     })
     const result = await Promise.race([
       (async () => {
@@ -444,6 +451,7 @@ export async function summarizeSession(
   const output = await runHaiku(
     `Initial prompt:\n${prompt.slice(0, 2000)}\n\nFirst reply:\n${reply.slice(0, 3000)}`,
     SESSION_SYSTEM_PROMPT,
+    SESSION_SUMMARY_TIMEOUT_MS,
   )
   return output === null ? null : parseSessionSummaryOutput(output)
 }
