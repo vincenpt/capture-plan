@@ -137,6 +137,8 @@ export interface ContextHint {
   captured_sp_count?: number
   /** Original superpowers plan title — reused on re-capture for callout grouping. */
   captured_sp_title?: string
+  /** Cache of the session doc's durable `journal_entry` marker: set once the session's journal timeline entry is written, so later Stops skip the vault read. */
+  journal_entry_written?: boolean
 }
 
 /** ContextHint keys forming the re-capture watermark. Single source of truth:
@@ -164,7 +166,11 @@ export const WATERMARK_KEYS = [
 export type ContextHintPatch = Partial<
   Pick<
     ContextHint,
-    "plan_dir" | "session_doc_path" | "bases_synced" | (typeof WATERMARK_KEYS)[number]
+    | "plan_dir"
+    | "session_doc_path"
+    | "bases_synced"
+    | "journal_entry_written"
+    | (typeof WATERMARK_KEYS)[number]
   >
 >
 

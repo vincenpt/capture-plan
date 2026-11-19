@@ -59,6 +59,7 @@ import {
   updateJournalFrontmatter,
   upsertContextHint,
   upsertSessionDoc,
+  writeSessionJournalEntry,
   writeVaultState,
 } from "./shared.ts"
 import {
@@ -543,6 +544,24 @@ async function main(): Promise<void> {
 
     // Resolve vault filesystem path (used for state cleanup and journal appends)
     const vaultPath = getVaultPath(config.vault)
+
+    // Session timeline entry in the daily journal (first completed turn only). Runs before
+    // the state gate so every exit path below gets it; it must never block Stop processing.
+    try {
+      const journalOutcome = await writeSessionJournalEntry({
+        sessionId,
+        config,
+        project: stopProject,
+        cwd: payload.cwd,
+        sessionDocPath: cachedSessionDocPath,
+        transcriptPath,
+        lastAssistantMessage: lastMessage,
+        vaultPath,
+      })
+      debugLog(`Session journal entry: ${journalOutcome}\n`, DEBUG_LOG)
+    } catch (err) {
+      debugLog(`Session journal entry error: ${err}\n`, DEBUG_LOG)
+    }
 
     // Gate: look up pending session state via hint (fast path) or vault scan (fallback)
     let state: SessionState | null = resolveVaultState(sessionId, mainHint, config)

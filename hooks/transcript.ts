@@ -722,6 +722,18 @@ export function extractFirstExchange(entries: TranscriptEntry[]): FirstExchange 
   }
 }
 
+/** Count real user prompts (the same notion of "real" as extractFirstExchange), stopping early once `limit` is reached. */
+export function countRealPrompts(
+  entries: TranscriptEntry[],
+  limit: number = Number.POSITIVE_INFINITY,
+): number {
+  let count = 0
+  for (let i = 0; i < entries.length && count < limit; i++) {
+    if (realPromptText(entries, i) !== "") count++
+  }
+  return count
+}
+
 /** Find the next assistant turn's text after entry index `i`. */
 function nextAssistantText(entries: TranscriptEntry[], i: number): string {
   for (let j = i + 1; j < entries.length; j++) {

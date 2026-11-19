@@ -161,6 +161,9 @@ date_scheme = "calendar"   # calendar | compact | monthly | flat
 enabled = false
 path = "Claude/Sessions"
 prompt_max_chars = 1000
+# journal = false          # per-session timeline entry in the daily journal (needs enabled = true)
+# host_label = "laptop"    # label for this machine in journal entries (default: short hostname)
+# scan_paths = []          # extra session folders /rewrite-journal scans (e.g. other hosts' paths)
 
 # Obsidian Bases (database views over captured notes) — managed by the plugin.
 # The plugin keeps these .base files authoritative: manual edits are replaced
@@ -277,6 +280,53 @@ Journal entries are grouped by plan title as Obsidian callouts. Each callout con
 ```
 
 Journal frontmatter tracks the date, day name, projects active that day, and aggregated tags from all sessions.
+
+### Session timeline in the journal
+
+With session documents on, the daily journal can also act as a timeline of **every** Claude session, not only those that produce a plan. It is opt-in:
+
+```toml
+[session]
+enabled = true          # required: the entry links to the session document
+journal = true          # write one timeline entry per session
+# host_label = "laptop" # optional: shown instead of the short hostname
+```
+
+At the end of a session's **first completed turn**, the Stop hook asks Claude Haiku to summarise the initial prompt and Claude's first reply. It then appends one callout to today's journal:
+
+```markdown
+> [!session]+ 9:14 AM · Fix duplicate capture dirs
+> `capture-plan` · `laptop` · `claude-opus-4-6` %%session:3f78c7aa%%
+> [[Claude/Sessions/capture-plan/012-3f78c7aa|session]]
+> Investigated duplicate plan dirs on Stop; tightened the guard in capture-done.
+> #capture-dirs
+```
+
+- The header time is when the initial prompt was sent. A session that gets its entry late (for example a `--resume` of an older session, or one already running when the feature was enabled) still gets one, built from the transcript and added to today's journal. If the prompt was sent on another day, the header shows that date too (`2026-11-17 9:14 AM`).
+- `%%session:<id>%%` is a hidden Obsidian comment that identifies the session's callout. It is invisible in reading view. Leave it in place if you edit the callout.
+- The entry is written **once**. The session document records it in its frontmatter (`journal_entry`, `journal_title`, `journal_summary`, `journal_tags`, `host`, `first_prompt_at`), so later turns, restarts and `--resume` never add a second entry. A `sessions` counter in the journal frontmatter counts entries; the `plans` counter is unaffected.
+- If Haiku is unavailable, or the first turn has no reply yet, nothing is written and the next Stop retries.
+
+**One callout per session.** When the session also captures a plan, superpowers or skill note, the two merge instead of appearing twice:
+
+- If a plan callout for the session already exists (plan mode, captured before the first Stop), the session entry merges into it. The callout keeps its `[!plan]` type and title, its meta line gains the host and model, and the session link and summary are inserted under it.
+- If the session callout exists first, later plan/superpowers/skill captures and their execution summaries in that session are added as revisions inside it. Several plans in one session share one callout.
+- If the session's callout isn't in the target journal (for example the session crossed midnight), a new callout carrying the marker is started in today's journal.
+
+With `journal = false` (the default) the journal output is exactly as before.
+
+**Multiple hosts.** If several machines sync one vault, give each host its own `[session] path` (in its user-global config) and list every host's session folder in `scan_paths`, so that `/rewrite-journal` rebuilds other hosts' entries too:
+
+```toml
+[session]
+path = "Claude/laptop/Sessions"
+scan_paths = ["Claude/laptop/Sessions", "Claude/desktop/Sessions"]
+```
+
+This host's `path` is always scanned. Missing folders and duplicates are ignored. Single-host setups never need `scan_paths`.
+
+> [!warning] Sync overwrite risk
+> Appending a new entry is safe. Merging into an existing callout rewrites the whole journal file. If another host appended an entry that has not synced to this machine yet, that entry can be lost when the rewritten file syncs back. The existing plan-callout grouping already carries this risk, and it is not mitigated. If an entry goes missing, `/rewrite-journal` rebuilds the day from the session documents.
 
 ## Skills
 

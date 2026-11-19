@@ -3,6 +3,7 @@ import {
   collectAllAssistantText,
   collectChangedFiles,
   collectExecutionStats,
+  countRealPrompts,
   type ExecutionStats,
   extractConclusionText,
   extractFirstExchange,
@@ -897,6 +898,24 @@ describe("extractFirstExchange", () => {
       promptAt: "2026-03-30T14:01:00.000Z",
       reply: "real reply",
     })
+  })
+})
+
+describe("countRealPrompts", () => {
+  it("counts only real prompts, skipping meta, interrupts, and sidechains", () => {
+    const entries: TranscriptEntry[] = [
+      humanEntry({ isMeta: true, message: { role: "user", content: "skill body" } }),
+      humanEntry({ message: { role: "user", content: "first" } }),
+      assistantEntry(),
+      humanEntry({ message: { role: "user", content: "[Request interrupted by user]" } }),
+      humanEntry({ isSidechain: true, message: { role: "user", content: "subagent" } }),
+      humanEntry({ message: { role: "user", content: "second" } }),
+    ]
+    expect(countRealPrompts(entries)).toBe(2)
+  })
+
+  it("returns 0 for an empty transcript", () => {
+    expect(countRealPrompts([])).toBe(0)
   })
 })
 

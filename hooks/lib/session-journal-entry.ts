@@ -1,0 +1,219 @@
+// session-journal-entry.ts — Stop-hook orchestrator for the per-session journal timeline entry
+
+import { existsSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  countRealPrompts,
+  extractFirstExchange,
+  extractModel,
+  parseTranscript,
+} from "../transcript.ts"
+import {
+  isSessionJournalEnabled,
+  readContextHint,
+  readContextHintFull,
+  resolveHostLabel,
+  summarizeSession,
+  upsertContextHint,
+} from "./config.ts"
+import { getDatePartsFor } from "./dates.ts"
+import {
+  findCalloutBlock,
+  formatEntryTimeLabel,
+  formatSessionCallout,
+  formatSessionMarker,
+  mergeSessionIntoBlock,
+  type SessionCalloutEntry,
+} from "./journal-session.ts"
+import {
+  appendToJournal,
+  createVaultNote,
+  getJournalPathForDate,
+  getVaultPath,
+  readVaultNote,
+  updateJournalFrontmatter,
+} from "./obsidian.ts"
+import {
+  parseSessionJournalFields,
+  type SessionJournalFields,
+  upsertSessionDoc,
+} from "./session-doc.ts"
+import { debugLog, ensureMdExt, formatModelLabel, getDayName, shortSessionId } from "./text.ts"
+import { type Config, IS_DEV_MODE, isDevSessionInPluginRepo, PLUGIN_ROOT } from "./types.ts"
+
+const DEBUG_LOG = join(tmpdir(), "capture-done-debug.log")
+
+/** Inputs for writing a session's journal entry from the Stop hook. */
+export interface WriteSessionJournalEntryOpts {
+  sessionId: string
+  config: Config
+  project: string
+  cwd?: string
+  /** Vault path of the session document (no .md); undefined when SessionStart never resolved one. */
+  sessionDocPath: string | undefined
+  transcriptPath: string | null
+  /** `last_assistant_message` from the Stop payload: fallback reply when the transcript has none yet. */
+  lastAssistantMessage?: string
+  /** Vault filesystem root for reading the journal; resolved via the CLI when omitted, CLI `read` used when null. */
+  vaultPath?: string | null
+  now?: Date
+}
+
+/** Result of one writeSessionJournalEntry attempt (logged by the Stop hook). */
+export type SessionJournalOutcome =
+  | "disabled"
+  | "already-written"
+  | "no-doc"
+  | "pending"
+  | "failed"
+  | "written"
+
+/** Strip a trailing `.md` so paths match the extension-less vault-path convention. */
+function stripMd(path: string): string {
+  return path.replace(/\.md$/, "")
+}
+
+/** Parse an ISO timestamp; undefined when absent or invalid. */
+function parseDate(iso: string | undefined): Date | undefined {
+  if (!iso) return undefined
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? undefined : d
+}
+
+/** Read the journal's current content: direct filesystem read when the vault root is known, else the CLI. */
+function readJournal(
+  journalPath: string,
+  vaultPath: string | null,
+  vault: string | undefined,
+): string | null {
+  if (!vaultPath) return readVaultNote(journalPath, vault)
+  const file = join(vaultPath, ensureMdExt(journalPath))
+  return existsSync(file) ? readFileSync(file, "utf-8") : null
+}
+
+/** Write the entry into the journal: merge into a callout carrying this session's marker, else append a new
+ *  `[!session]` callout. Returns false when the entry was already present (nothing written). */
+function writeJournalEntry(
+  entry: SessionCalloutEntry,
+  journalPath: string,
+  vaultPath: string | null,
+  vault: string | undefined,
+): boolean {
+  const content = readJournal(journalPath, vaultPath, vault)
+  const lines = content?.split("\n")
+  const block = lines
+    ? findCalloutBlock(lines, { marker: formatSessionMarker(entry.shortId) })
+    : null
+  // A header-only block (no meta line) cannot be merged into: treat it as not found.
+  if (lines && block && block.metaIdx <= block.end) {
+    const merged = mergeSessionIntoBlock(lines, block, entry)
+    if (merged === lines) return false
+    const result = createVaultNote(ensureMdExt(journalPath), merged.join("\n"), vault)
+    if (!result.success) {
+      throw new Error(`journal merge failed: stdout=${result.stdout} stderr=${result.stderr}`)
+    }
+    return true
+  }
+  appendToJournal(`\n\n${formatSessionCallout(entry)}`, journalPath, vault)
+  return true
+}
+
+/** Write the session's journal timeline entry on its first completed turn (idempotent across Stops).
+ *  Never throws: any error is logged and reported as `"failed"`, leaving the session doc unmarked so
+ *  the next Stop retries. */
+export async function writeSessionJournalEntry(
+  o: WriteSessionJournalEntryOpts,
+): Promise<SessionJournalOutcome> {
+  try {
+    const { config, sessionId } = o
+    if (!isSessionJournalEnabled(config)) return "disabled"
+    if (isDevSessionInPluginRepo(o.cwd, PLUGIN_ROOT, IS_DEV_MODE)) return "disabled"
+
+    if (readContextHintFull(sessionId)?.journal_entry_written) return "already-written"
+
+    const markWritten = () =>
+      upsertContextHint(sessionId, { journal_entry_written: true }, { session_enabled: true })
+
+    if (!o.sessionDocPath) return "no-doc"
+    const doc = readVaultNote(o.sessionDocPath, config.vault)
+    if (doc === null) return "no-doc"
+    if (parseSessionJournalFields(doc) !== null) {
+      markWritten()
+      return "already-written"
+    }
+
+    if (!o.transcriptPath || !existsSync(o.transcriptPath)) return "pending"
+    const entries = parseTranscript(o.transcriptPath)
+    const exchange = extractFirstExchange(entries)
+    if (!exchange) return "pending"
+    let reply = exchange.reply.trim()
+    if (!reply && countRealPrompts(entries, 2) < 2) reply = o.lastAssistantMessage?.trim() ?? ""
+    if (!reply) return "pending"
+
+    const summary = await summarizeSession(exchange.prompt, reply)
+    if (!summary) {
+      debugLog(`Session journal: summariser failed for ${sessionId}, will retry\n`, DEBUG_LOG)
+      return "failed"
+    }
+
+    const now = o.now ?? new Date()
+    const promptAt = parseDate(exchange.promptAt) ?? now
+    const host = resolveHostLabel(config.session)
+    const model = extractModel(entries)
+    const journalPath = stripMd(getJournalPathForDate(config, now))
+    const entry: SessionCalloutEntry = {
+      shortId: shortSessionId(sessionId),
+      title: summary.title || exchange.prompt.slice(0, 60),
+      summary: summary.summary,
+      tags: summary.tags,
+      host,
+      project: o.project,
+      modelLabel: formatModelLabel(
+        model === "unknown" ? undefined : model,
+        readContextHint(sessionId).context_cap,
+      ),
+      sessionDocPath: stripMd(o.sessionDocPath),
+      timeLabel: formatEntryTimeLabel(promptAt, now),
+    }
+
+    const vaultPath = o.vaultPath !== undefined ? o.vaultPath : getVaultPath(config.vault)
+    const isNew = writeJournalEntry(entry, journalPath, vaultPath, config.vault)
+
+    const journal: SessionJournalFields = {
+      journal_entry: journalPath,
+      journal_title: entry.title,
+      journal_summary: entry.summary,
+      journal_tags: entry.tags,
+      host,
+      first_prompt_at: promptAt.toISOString(),
+    }
+    const docOk = upsertSessionDoc({
+      sessionId,
+      session: config.session,
+      vault: config.vault,
+      sessionDocPath: o.sessionDocPath,
+      journal,
+    })
+
+    const { dateKey } = getDatePartsFor(now)
+    updateJournalFrontmatter(
+      journalPath,
+      { date: dateKey, day: getDayName(now), project: o.project, tags: entry.tags },
+      config.vault,
+      { incrementPlans: false, incrementSessions: isNew },
+    )
+
+    if (!docOk) {
+      // The journal entry carries the marker, so a retry merges idempotently instead of duplicating.
+      debugLog(`Session journal: failed to mark session doc ${o.sessionDocPath}\n`, DEBUG_LOG)
+      return "failed"
+    }
+    markWritten()
+    debugLog(`Session journal entry written -> ${journalPath} (${entry.shortId})\n`, DEBUG_LOG)
+    return "written"
+  } catch (err) {
+    debugLog(`Session journal entry error: ${err}\n`, DEBUG_LOG)
+    return "failed"
+  }
+}
