@@ -105,6 +105,16 @@ describe("journal-session", () => {
     })
   })
 
+  it("matches CRLF header lines by marker and by title", () => {
+    // A CRLF journal split on LF keeps a trailing CR on every line
+    const lines =
+      "intro\r\n> [!plan]+ CRLF Plan\r\n> meta %%session:3f78c7aa%%\r\n> body\r\n".split("\n")
+    const expected = { start: 1, metaIdx: 2, end: 3, type: "plan", title: "CRLF Plan" }
+    expect(findCalloutBlock(lines, { marker: "%%session:3f78c7aa%%" })).toEqual(expected)
+    const legacy = "> [!plan]+ CRLF Plan\r\n> meta\r\n> body\r\n".split("\n")
+    expect(findCalloutBlock(legacy, { title: "CRLF Plan" })?.title).toBe("CRLF Plan")
+  })
+
   it("returns null when marker was deleted and no title given", () => {
     const lines = ["> [!plan]+ Some Plan", "> meta", "> body"]
     expect(findCalloutBlock(lines, { marker: "%%session:3f78c7aa%%" })).toBeNull()

@@ -317,6 +317,33 @@ describe("writeSessionJournalEntry", () => {
     expect(calls.some((c) => c.includes("append"))).toBe(false)
   })
 
+  it("merges into a marked [!plan] callout of a CRLF journal", async () => {
+    const opts = setup()
+    const short = opts.sessionId.slice(0, 8)
+    const file = join(vaultDir, `${JOURNAL}.md`)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(
+      file,
+      [
+        "# Thursday",
+        "",
+        "> [!plan]+ Fix capture dirs",
+        `> \`proj\` · \`plan-mode\` %%session:${short}%%`,
+        "> - **9:20 AM** [[Claude/Plans/x/plan|plan]] `opus`",
+        ">   plan summary",
+        "",
+      ].join("\r\n"),
+    )
+
+    expect(await writeSessionJournalEntry(opts)).toBe("written")
+
+    const journal = readJournal()
+    expect(journal).not.toContain("[!session]")
+    expect(journal).toContain(`> [[${opts.sessionDocPath}|session]] · 9:14 AM`)
+    expect(journal.split(`%%session:${short}%%`)).toHaveLength(2)
+    expect(calls.some((c) => c.includes("append"))).toBe(false)
+  })
+
   it("appends a fresh callout when the marker sits on a header-only block", async () => {
     const opts = setup()
     const short = opts.sessionId.slice(0, 8)

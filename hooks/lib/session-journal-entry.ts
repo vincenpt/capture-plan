@@ -102,7 +102,8 @@ function writeJournalEntry(
   vault: string | undefined,
 ): boolean {
   const content = readJournal(journalPath, vaultPath, vault)
-  const lines = content?.split("\n")
+  // CRLF-tolerant split; a merge writes the journal back with LF line endings
+  const lines = content?.split(/\r?\n/)
   const block = lines
     ? findCalloutBlock(lines, { marker: formatSessionMarker(entry.shortId) })
     : null

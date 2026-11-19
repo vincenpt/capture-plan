@@ -293,6 +293,21 @@ describe("collectSessionEntriesForDay", () => {
     expect(entries.map((e) => e.shortId)).toEqual(["aaaaaaaa", "bbbbbbbb"])
   })
 
+  it("reads CRLF session docs", () => {
+    writeTwoSessions()
+    const file = join(vault, WSL, "capture-plan", "001-aaaaaaaa.md")
+    writeFileSync(file, readFileSync(file, "utf8").replace(/\n/g, "\r\n"))
+    const entries = collectSessionEntriesForDay(vault, makeConfig(), J)
+    expect(entries.map((e) => e.shortId)).toEqual(["aaaaaaaa", "bbbbbbbb"])
+    expect(entries[0]).toMatchObject({
+      project: "capture-plan",
+      modelLabel: "claude-opus-4-6(1M)",
+      journal_title: "Fix duplicate dirs",
+      host: "wsl-box",
+      first_prompt_at: `${DAY}T09:14:30`,
+    })
+  })
+
   it("ignores docs whose journal_entry points at another day", () => {
     writeTwoSessions()
     writeSessionDoc({

@@ -663,6 +663,35 @@ describe("appendOrCreateCallout with session marker", () => {
     )
   })
 
+  it("with marker, a CRLF journal still matches the session's callout", async () => {
+    const vaultDir = writeJournal(SESSION_CALLOUT.replace(/\n/g, "\r\n"))
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      undefined,
+      MARKER,
+    )
+    cli.restore()
+    expect(cli.calls.some((c) => c.includes("append"))).toBe(false)
+    expect(createdContent(cli.calls)).toBe(
+      `> [!session]+ 9:30 AM · Session title
+> \`proj\` · \`host\` ${MARKER}
+> [[S|session]]
+> summary
+> #tag
+> - **10:00 AM** [[p|plan]]
+>   plan summary
+
+`,
+    )
+  })
+
   it("with marker and no match, creates [!plan] callout carrying the marker", async () => {
     const vaultDir = writeJournal("# Journal\n")
     const cli = mockCli()

@@ -473,6 +473,19 @@ describe("session journal fields", () => {
     expect(parseSessionJournalFields(doc)?.journal_summary).toBe(summary)
   })
 
+  it("parses journal fields from a CRLF doc", () => {
+    upsertSessionDoc({ ...base, journal: fields })
+    const crlf = readDoc().replace(/\n/g, "\r\n")
+    expect(parseSessionJournalFields(crlf)).toEqual(fields)
+  })
+
+  it("upsert of a CRLF doc keeps its journal fields", () => {
+    upsertSessionDoc({ ...base, journal: fields })
+    writeFileSync(docFile("my-app"), readDoc().replace(/\n/g, "\r\n"))
+    upsertSessionDoc({ ...base, events: [{ ts: "2026-11-19T10:00:00Z", type: "stop" }] })
+    expect(parseSessionJournalFields(readDoc())).toEqual(fields)
+  })
+
   it("parses a partial doc with only journal_entry", () => {
     const doc = [
       "---",

@@ -362,7 +362,8 @@ function appendRevisionToSessionCallout(
 ): boolean {
   try {
     const content = readFileSync(join(vaultPath, ensureMdExt(journalPath)), "utf-8")
-    let lines = content.split("\n")
+    // CRLF-tolerant split; the rewrite below writes the journal back with LF line endings
+    let lines = content.split(/\r?\n/)
     const block = findCalloutBlock(lines, { marker, title })
     if (!block) return false
     if (block.metaIdx <= block.end) lines = ensureMarkerOnBlock(lines, block, marker)

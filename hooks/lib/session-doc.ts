@@ -161,9 +161,14 @@ function parseJournalFromFm(fm: string): SessionJournalFields | null {
   }
 }
 
-/** Read the journal-entry record from a session document's frontmatter; null when journal_entry is absent. */
+/** Normalise CRLF line endings to LF so the LF-based frontmatter/body parsers also read CRLF docs. */
+function toLf(content: string): string {
+  return content.replace(/\r\n/g, "\n")
+}
+
+/** Read the journal-entry record from a session document's frontmatter (CRLF-tolerant); null when journal_entry is absent. */
 export function parseSessionJournalFields(content: string): SessionJournalFields | null {
-  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
+  const fmMatch = toLf(content).match(/^---\n([\s\S]*?)\n---/)
   return fmMatch ? parseJournalFromFm(fmMatch[1]) : null
 }
 
@@ -360,8 +365,9 @@ function parseFrontmatterMeta(fm: string): {
   }
 }
 
-/** Parse all structured data from a session document. */
-function parseSessionDoc(content: string) {
+/** Parse all structured data from a session document (CRLF docs are read as LF). */
+function parseSessionDoc(raw: string) {
+  const content = toLf(raw)
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
   const fm = fmMatch ? fmMatch[1] : ""
   const meta = parseFrontmatterMeta(fm)

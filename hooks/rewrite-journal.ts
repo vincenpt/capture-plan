@@ -249,7 +249,8 @@ export function collectSessionEntriesForDay(
         let content: string
         try {
           if (isDir(fileAbs)) continue
-          content = readFileSync(fileAbs, "utf-8")
+          // CRLF docs (e.g. synced from Windows) are read as LF
+          content = readFileSync(fileAbs, "utf-8").replace(/\r\n/g, "\n")
         } catch {
           continue
         }

@@ -25,7 +25,8 @@ export interface CalloutBlock {
   title: string
 }
 
-const HEADER_RE = /^> \[!(\w+)\]\+ (.*)$/
+// `\r?` tolerates lines of a CRLF journal split on "\n" (`.` never matches `\r`)
+const HEADER_RE = /^> \[!(\w+)\]\+ (.*)\r?$/
 const MARKER_PREFIX = "%%session:"
 const MARKER_STRIP_RE = /\s*%%session:[^%]*%%/g
 
