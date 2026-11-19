@@ -660,13 +660,30 @@ export interface FirstExchange {
   reply: string
 }
 
-/** Typed prompt text for a real user prompt: system-reminder spans stripped, slash commands rendered as `/name args`. Returns "" for anything that is not a real prompt. */
-function realPromptText(entry: TranscriptEntry): string {
-  if (entry.isSidechain || entry.isMeta === true || entry.isCompactSummary === true) return ""
+/** Cleaned text of the next non-sidechain user/human entry after index `i`, or "" when there is none. */
+function nextUserEntryText(entries: TranscriptEntry[], i: number): string {
+  for (let j = i + 1; j < entries.length; j++) {
+    const entry = entries[j]
+    if (!entry || entry.isSidechain) continue
+    if (entry.type !== "user" && entry.type !== "human") continue
+    return getUserEntryText(entry).replace(SYSTEM_REMINDER_RE, "").trim()
+  }
+  return ""
+}
+
+/** Typed prompt text for a real user prompt at index `i`: system-reminder spans stripped, slash commands rendered as `/name args`. Returns "" for anything that is not a real prompt (including local slash commands and interrupt markers). */
+function realPromptText(entries: TranscriptEntry[], i: number): string {
+  const entry = entries[i]
+  if (!entry || entry.isSidechain || entry.isMeta === true || entry.isCompactSummary === true) {
+    return ""
+  }
   const raw = getUserEntryText(entry).replace(SYSTEM_REMINDER_RE, "").trim()
   if (!raw || raw.startsWith("<local-command-") || raw.startsWith("Caveat:")) return ""
+  if (raw.startsWith("[Request interrupted")) return ""
   const name = raw.match(SLASH_COMMAND_NAME_RE)?.[1]
   if (name) {
+    // Local-only commands (/clear, /model, ...) are followed by a <local-command-stdout> entry and get no model turn
+    if (nextUserEntryText(entries, i).startsWith("<local-command-")) return ""
     const args = raw.match(SLASH_COMMAND_ARGS_RE)?.[1]?.trim() ?? ""
     return args ? `/${name} ${args}` : `/${name}`
   }
@@ -684,7 +701,7 @@ function assistantEntryText(entry: TranscriptEntry): string {
 
 /** Extract the first real user prompt and Claude's final reply within that turn (up to the next real prompt). Returns null when there is no real prompt. */
 export function extractFirstExchange(entries: TranscriptEntry[]): FirstExchange | null {
-  const promptIdx = entries.findIndex((e) => realPromptText(e) !== "")
+  const promptIdx = entries.findIndex((_, i) => realPromptText(entries, i) !== "")
   const promptEntry = entries[promptIdx]
   if (promptIdx === -1 || !promptEntry) return null
 
@@ -692,14 +709,14 @@ export function extractFirstExchange(entries: TranscriptEntry[]): FirstExchange 
   for (let i = promptIdx + 1; i < entries.length; i++) {
     const entry = entries[i]
     if (!entry) continue
-    if (realPromptText(entry) !== "") break
+    if (realPromptText(entries, i) !== "") break
     const text = assistantEntryText(entry)
     if (text) reply = text
   }
 
   const promptAt = promptEntry.timestamp
   return {
-    prompt: realPromptText(promptEntry),
+    prompt: realPromptText(entries, promptIdx),
     ...(promptAt !== undefined ? { promptAt } : {}),
     reply,
   }

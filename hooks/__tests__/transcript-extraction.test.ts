@@ -819,6 +819,54 @@ describe("extractFirstExchange", () => {
     expect(extractFirstExchange(entries)?.promptAt).toBeUndefined()
   })
 
+  it("skips a local slash command and uses the next typed prompt", () => {
+    const entries: TranscriptEntry[] = [
+      slashCommandEntry("clear"),
+      humanEntry({
+        message: {
+          role: "user",
+          content: "<local-command-stdout></local-command-stdout>",
+        },
+      }),
+      humanEntry({ message: { role: "user", content: "real prompt" } }),
+      assistantEntry({
+        message: { role: "assistant", content: [{ type: "text", text: "that reply" }] },
+      }),
+    ]
+    expect(extractFirstExchange(entries)).toEqual({
+      prompt: "real prompt",
+      promptAt: "2026-03-30T14:01:00.000Z",
+      reply: "that reply",
+    })
+  })
+
+  it("keeps replies after an interrupt marker in turn 1", () => {
+    const entries: TranscriptEntry[] = [
+      humanEntry({ message: { role: "user", content: "fix it" } }),
+      assistantEntry({
+        message: { role: "assistant", content: [{ type: "text", text: "partial" }] },
+      }),
+      humanEntry({ message: { role: "user", content: "[Request interrupted by user]" } }),
+      assistantEntry({
+        message: { role: "assistant", content: [{ type: "text", text: "late reply" }] },
+      }),
+      humanEntry({ message: { role: "user", content: "next question" } }),
+    ]
+    expect(extractFirstExchange(entries)).toEqual({
+      prompt: "fix it",
+      promptAt: "2026-03-30T14:01:00.000Z",
+      reply: "late reply",
+    })
+  })
+
+  it("never uses an interrupt marker as the first prompt", () => {
+    const entries: TranscriptEntry[] = [
+      humanEntry({ message: { role: "user", content: "[Request interrupted by user]" } }),
+      humanEntry({ message: { role: "user", content: "real prompt" } }),
+    ]
+    expect(extractFirstExchange(entries)?.prompt).toBe("real prompt")
+  })
+
   it("returns null with no real prompt", () => {
     expect(extractFirstExchange([assistantEntry()])).toBeNull()
     expect(extractFirstExchange([])).toBeNull()
