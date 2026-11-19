@@ -585,3 +585,245 @@ describe("appendRevisionToCallout", () => {
     expect(newIdx).toBe(tagIdx + 2)
   })
 })
+
+// ---- appendOrCreateCallout with session marker ----
+
+describe("appendOrCreateCallout with session marker", () => {
+  const J = "Journal/2026/11-November/19-Thursday"
+  const MARKER = "%%session:3f78c7aa%%"
+  const REVISION = "> - **10:00 AM** [[p|plan]]\n>   plan summary"
+  const ESCAPED_REVISION = REVISION.replace("[[p|plan]]", "[[p\\|plan]]")
+
+  /** Mock the Obsidian CLI; returns recorded calls and a restore handle. */
+  function mockCli(stdoutFor: (cmd: string[]) => string = () => ""): {
+    calls: string[][]
+    restore: () => void
+  } {
+    const calls: string[][] = []
+    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+      calls.push([...cmd])
+      return spawnSyncResult({ stdout: stdoutFor(cmd) })
+    }) as typeof Bun.spawnSync)
+    return { calls, restore: () => spy.mockRestore() }
+  }
+
+  function writeJournal(content: string): string {
+    const vaultDir = join(tempDir, "vault")
+    const file = join(vaultDir, `${J}.md`)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content)
+    return vaultDir
+  }
+
+  function createdContent(calls: string[][]): string {
+    const call = calls.find((c) => c.includes("create"))
+    const arg = call?.find((a) => a.startsWith("content="))
+    return arg ? arg.slice("content=".length) : ""
+  }
+
+  function appendedContent(calls: string[][]): string {
+    const call = calls.find((c) => c.includes("append"))
+    const arg = call?.find((a) => a.startsWith("content="))
+    return arg ? arg.slice("content=".length) : ""
+  }
+
+  const SESSION_CALLOUT = `> [!session]+ 9:30 AM · Session title
+> \`proj\` · \`host\` ${MARKER}
+> [[S|session]]
+> summary
+> #tag
+
+`
+
+  it("with marker, appends revision into the session's [!session] callout", async () => {
+    const vaultDir = writeJournal(SESSION_CALLOUT)
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      undefined,
+      MARKER,
+    )
+    cli.restore()
+    expect(createdContent(cli.calls)).toBe(
+      `> [!session]+ 9:30 AM · Session title
+> \`proj\` · \`host\` ${MARKER}
+> [[S|session]]
+> summary
+> #tag
+> - **10:00 AM** [[p|plan]]
+>   plan summary
+
+`,
+    )
+  })
+
+  it("with marker and no match, creates [!plan] callout carrying the marker", async () => {
+    const vaultDir = writeJournal("# Journal\n")
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      undefined,
+      MARKER,
+    )
+    cli.restore()
+    expect(appendedContent(cli.calls)).toBe(
+      `\n\n> [!plan]+ Plan X\n> \`proj\` · \`plan-mode\` ${MARKER}\n>\n${ESCAPED_REVISION}`,
+    )
+  })
+
+  it("with marker and no match, writes to fallbackJournalPath when given", async () => {
+    const vaultDir = writeJournal("# Journal\n")
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      "Journal/other",
+      MARKER,
+    )
+    cli.restore()
+    const call = cli.calls.find((c) => c.includes("append"))
+    expect(call).toContain("path=Journal/other.md")
+  })
+
+  it("with marker, title match on unmarked legacy callout adds marker and revision", async () => {
+    const vaultDir = writeJournal(`> [!plan]+ Plan X
+> \`proj\` · \`plan-mode\`
+>
+> - **9:00 AM** [[old|plan]]
+>   old summary
+
+`)
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      undefined,
+      MARKER,
+    )
+    cli.restore()
+    expect(createdContent(cli.calls)).toBe(
+      `> [!plan]+ Plan X
+> \`proj\` · \`plan-mode\` ${MARKER}
+>
+> - **9:00 AM** [[old|plan]]
+>   old summary
+> - **10:00 AM** [[p|plan]]
+>   plan summary
+
+`,
+    )
+  })
+
+  it("with marker, a header-only matching block does not throw and still gets the revision", async () => {
+    const vaultDir = writeJournal(`> [!plan]+ Plan X\n\nafter\n`)
+    const cli = mockCli()
+    await shared.appendOrCreateCallout(
+      "Plan X",
+      REVISION,
+      "proj",
+      "plan-mode",
+      J,
+      vaultDir,
+      undefined,
+      undefined,
+      MARKER,
+    )
+    cli.restore()
+    expect(createdContent(cli.calls)).toBe(`> [!plan]+ Plan X\n${REVISION}\n\nafter\n`)
+  })
+
+  it("without marker, output is identical to the legacy path", async () => {
+    const original = `> [!plan]+ Plan X
+> \`proj\` · \`plan-mode\`
+>
+> - **9:00 AM** [[old|plan]]
+>   old summary
+
+`
+    const vaultDir = writeJournal(original)
+    const file = join(vaultDir, `${J}.md`)
+
+    const legacy = mockCli()
+    const ok = await shared.appendRevisionToCallout("Plan X", REVISION, file, J)
+    legacy.restore()
+    expect(ok).toBe(true)
+
+    const cli = mockCli()
+    await shared.appendOrCreateCallout("Plan X", REVISION, "proj", "plan-mode", J, vaultDir)
+    cli.restore()
+    expect(createdContent(cli.calls)).toBe(createdContent(legacy.calls))
+    expect(createdContent(cli.calls)).not.toContain("%%session")
+
+    // No-match legacy fallback: no marker in meta line
+    const vaultDir2 = writeJournal("# Journal\n")
+    const cli2 = mockCli()
+    await shared.appendOrCreateCallout("Plan Y", REVISION, "proj", "plan-mode", J, vaultDir2)
+    cli2.restore()
+    expect(appendedContent(cli2.calls)).toBe(
+      `\n\n> [!plan]+ Plan Y\n> \`proj\` · \`plan-mode\`\n>\n${ESCAPED_REVISION}`,
+    )
+  })
+
+  it("formatJournalCallout appends marker to the meta line only when given", () => {
+    expect(shared.formatJournalCallout("T", "", "skill", "> r")).toBe(
+      "> [!plan]+ T\n> `skill`\n>\n> r",
+    )
+    expect(shared.formatJournalCallout("T", "", "skill", "> r", MARKER)).toBe(
+      `> [!plan]+ T\n> \`skill\` ${MARKER}\n>\n> r`,
+    )
+  })
+
+  it("updateJournalFrontmatter incrementSessions bumps sessions, not plans", () => {
+    const cli = mockCli((cmd) => (cmd.includes("property:read") ? "3" : ""))
+    shared.updateJournalFrontmatter(
+      J,
+      { date: "2026-11-19", day: "Thursday", project: "", tags: "" },
+      undefined,
+      { incrementPlans: false, incrementSessions: true },
+    )
+    cli.restore()
+    const sets = cli.calls.filter((c) => c.includes("property:set"))
+    expect(
+      sets.some(
+        (c) => c.includes("name=sessions") && c.includes("value=4") && c.includes("type=number"),
+      ),
+    ).toBe(true)
+    expect(sets.some((c) => c.includes("name=plans"))).toBe(false)
+  })
+
+  it("updateJournalFrontmatter does not touch sessions by default", () => {
+    const cli = mockCli((cmd) => (cmd.includes("property:read") ? "3" : ""))
+    shared.updateJournalFrontmatter(J, {
+      date: "2026-11-19",
+      day: "Thursday",
+      project: "",
+      tags: "",
+    })
+    cli.restore()
+    const sets = cli.calls.filter((c) => c.includes("property:set"))
+    expect(sets.some((c) => c.includes("name=sessions"))).toBe(false)
+    expect(sets.some((c) => c.includes("name=plans") && c.includes("value=4"))).toBe(true)
+  })
+})

@@ -28,6 +28,7 @@ import {
   formatJournalRevision,
   formatModelLabel,
   formatModelYaml,
+  formatSessionMarker,
   formatSessionYaml,
   formatStopText,
   formatTagsYaml,
@@ -40,6 +41,7 @@ import {
   getProjectName,
   getSkillDatePath,
   getVaultPath,
+  isSessionJournalEnabled,
   loadConfig,
   mergeTags,
   nextCounter,
@@ -49,6 +51,7 @@ import {
   resolveContextCap,
   resolveVaultState,
   type SessionState,
+  shortSessionId,
   stripTitleLine,
   summarizeWithClaude,
   toSlug,
@@ -203,6 +206,9 @@ ${stripTitleLine(spec.content)}
     newTags,
   )
   const spVaultPath = getVaultPath(config.vault)
+  const sessionMarker = isSessionJournalEnabled(config)
+    ? formatSessionMarker(shortSessionId(sessionId))
+    : undefined
   await appendOrCreateCallout(
     title,
     spRevision,
@@ -211,6 +217,8 @@ ${stripTitleLine(spec.content)}
     journalPath,
     spVaultPath,
     config.vault,
+    undefined,
+    sessionMarker,
   )
 
   // Idempotent properties always run — a re-capture that crosses midnight may have
@@ -396,6 +404,9 @@ ${contextText || "_No context captured_"}
     newTags,
   )
   const skillVaultPath = getVaultPath(config.vault)
+  const sessionMarker = isSessionJournalEnabled(config)
+    ? formatSessionMarker(shortSessionId(sessionId))
+    : undefined
   await appendOrCreateCallout(
     title,
     skillRevision,
@@ -404,6 +415,8 @@ ${contextText || "_No context captured_"}
     journalPath,
     skillVaultPath,
     config.vault,
+    undefined,
+    sessionMarker,
   )
 
   // Idempotent properties always run (see buildSuperpowersState); only the plans
@@ -1008,6 +1021,7 @@ ${contextText || "_No context captured_"}
       vaultPath,
       config.vault,
       journalPath,
+      isSessionJournalEnabled(config) ? formatSessionMarker(shortSessionId(sessionId)) : undefined,
     )
 
     updateJournalFrontmatter(

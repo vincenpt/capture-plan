@@ -1,7 +1,13 @@
 // obsidian.ts — Obsidian CLI & vault operations
 
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type DateParts, formatDatePath, getDatePartsFor } from "./dates.ts"
+import {
+  ensureMarkerOnBlock,
+  findCalloutBlock,
+  insertRevisionIntoBlock,
+} from "./journal-session.ts"
 import { PLAN_DIR_PATTERN } from "./path-style.ts"
 import { appendRevisionToCallout } from "./session-state.ts"
 import { ensureMdExt, escapeForObsidianAppend, formatJournalCallout, mergeTags } from "./text.ts"
@@ -268,7 +274,7 @@ export function updateJournalFrontmatter(
   journalPath: string,
   props: JournalFrontmatterProps,
   vault?: string,
-  opts?: { incrementPlans?: boolean },
+  opts?: { incrementPlans?: boolean; incrementSessions?: boolean },
 ): void {
   if (!journalPath) return
 
@@ -282,6 +288,13 @@ export function updateJournalFrontmatter(
     const plansRaw = readVaultProperty(journalPath, "plans", vault)
     const currentPlans = parseInt(plansRaw ?? "", 10) || 0
     setVaultProperty(journalPath, "plans", `${currentPlans + 1}`, "number", vault)
+  }
+
+  // sessions: opt-in counter, bumped like plans
+  if (opts?.incrementSessions === true) {
+    const sessionsRaw = readVaultProperty(journalPath, "sessions", vault)
+    const currentSessions = parseInt(sessionsRaw ?? "", 10) || 0
+    setVaultProperty(journalPath, "sessions", `${currentSessions + 1}`, "number", vault)
   }
 
   // projects: read current list, add project if not present
@@ -298,7 +311,7 @@ export function updateJournalFrontmatter(
   mergeTagsOnDailyNote(props.tags, journalPath, vault)
 }
 
-/** Try to append a revision to an existing callout in the journal; if the callout doesn't exist, create a new one via the Obsidian CLI. When `fallbackJournalPath` is provided, the fallback write targets that path instead of `journalPath` (used when the append target is a prior day's journal). */
+/** Try to append a revision to an existing callout in the journal; if the callout doesn't exist, create a new one via the Obsidian CLI. When `fallbackJournalPath` is provided, the fallback write targets that path instead of `journalPath` (used when the append target is a prior day's journal). When `sessionMarker` is provided, the callout is located marker-first (then legacy title match), the marker is stamped onto it, and a new fallback callout carries the marker; when undefined the legacy path runs unchanged. */
 export async function appendOrCreateCallout(
   title: string,
   revision: string,
@@ -308,7 +321,25 @@ export async function appendOrCreateCallout(
   vaultPath: string | null,
   vault?: string,
   fallbackJournalPath?: string,
+  sessionMarker?: string,
 ): Promise<void> {
+  if (sessionMarker !== undefined) {
+    const done = vaultPath
+      ? appendRevisionToSessionCallout(
+          title,
+          revision,
+          vaultPath,
+          journalPath,
+          vault,
+          sessionMarker,
+        )
+      : false
+    if (!done) {
+      const callout = formatJournalCallout(title, project, source, revision, sessionMarker)
+      appendToJournal(`\n\n${callout}`, fallbackJournalPath ?? journalPath, vault)
+    }
+    return
+  }
   let appended = false
   if (vaultPath) {
     const fullJournalPath = join(vaultPath, ensureMdExt(journalPath))
@@ -317,5 +348,28 @@ export async function appendOrCreateCallout(
   if (!appended) {
     const callout = formatJournalCallout(title, project, source, revision)
     appendToJournal(`\n\n${callout}`, fallbackJournalPath ?? journalPath, vault)
+  }
+}
+
+/** Session-aware variant of the callout append: find the block by marker/title, stamp the marker, splice the revision, and rewrite via the CLI. Returns false when no block matches or on any error. */
+function appendRevisionToSessionCallout(
+  title: string,
+  revision: string,
+  vaultPath: string,
+  journalPath: string,
+  vault: string | undefined,
+  marker: string,
+): boolean {
+  try {
+    const content = readFileSync(join(vaultPath, ensureMdExt(journalPath)), "utf-8")
+    let lines = content.split("\n")
+    const block = findCalloutBlock(lines, { marker, title })
+    if (!block) return false
+    if (block.metaIdx <= block.end) lines = ensureMarkerOnBlock(lines, block, marker)
+    lines = insertRevisionIntoBlock(lines, block, revision)
+    createVaultNote(ensureMdExt(journalPath), lines.join("\n"), vault)
+    return true
+  } catch {
+    return false
   }
 }

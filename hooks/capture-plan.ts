@@ -20,6 +20,7 @@ import {
   formatJournalRevision,
   formatModelLabel,
   formatModelYaml,
+  formatSessionMarker,
   formatSessionYaml,
   formatTagsYaml,
   getDateParts,
@@ -28,6 +29,7 @@ import {
   getPlanDatePath,
   getProjectName,
   getVaultPath,
+  isSessionJournalEnabled,
   loadConfig,
   nextCounter,
   padCounter,
@@ -35,6 +37,7 @@ import {
   readContextHintFull,
   resolveContextCap,
   type SessionState,
+  shortSessionId,
   stripTitleLine,
   summarizeWithClaude,
   syncBases,
@@ -246,6 +249,9 @@ ${stripTitleLine(planContent)}
     // Build journal callout revision and append (grouping by title)
     const modelLabel = formatModelLabel(stats?.model, contextCap)
     const revision = formatJournalRevision(ampmTime, planPath, "plan", modelLabel, summary, newTags)
+    const sessionMarker = isSessionJournalEnabled(config)
+      ? formatSessionMarker(shortSessionId(sessionId))
+      : undefined
     await appendOrCreateCallout(
       title,
       revision,
@@ -254,6 +260,8 @@ ${stripTitleLine(planContent)}
       journalPath,
       vaultPath,
       config.vault,
+      undefined,
+      sessionMarker,
     )
 
     updateJournalFrontmatter(

@@ -297,17 +297,18 @@ export function formatJournalRevision(
   return lines.join("\n")
 }
 
-/** Build a complete journal callout block with header, metadata, and initial revision. */
+/** Build a complete journal callout block with header, metadata, and initial revision. An optional session `marker` is appended to the meta line. */
 export function formatJournalCallout(
   title: string,
   project: string,
   source: string,
   revision: string,
+  marker?: string,
 ): string {
   const metaParts: string[] = []
   if (project) metaParts.push(`\`${project}\``)
   metaParts.push(`\`${source}\``)
-  const metaLine = metaParts.join(" \u00b7 ")
+  const metaLine = metaParts.join(" \u00b7 ") + (marker ? ` ${marker}` : "")
   return `> [!plan]+ ${title}\n> ${metaLine}\n>\n${revision}`
 }
 
