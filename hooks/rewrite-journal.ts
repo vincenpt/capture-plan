@@ -9,13 +9,18 @@ import { parseDateFromPath } from "./lib/migration.ts"
 import { DONE_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, SKILL_SYSTEM_PROMPT } from "./lib/prompts.ts"
 import {
   appendOrCreateCallout,
+  appendToJournal,
   type Config,
   ensureMdExt,
   extractTitle,
   filterNoiseTags,
   formatAmPm,
   formatDatePath,
+  formatEntryTimeLabel,
   formatJournalRevision,
+  formatModelLabel,
+  formatSessionCallout,
+  formatSessionMarker,
   getDatePartsFor,
   getDayName,
   getJournalPathForDate,
@@ -23,11 +28,17 @@ import {
   isDir,
   isFlatDateDir,
   isPlanDir,
+  isSessionJournalEnabled,
   isYearDir,
   loadConfig,
   parsePlanFrontmatter,
+  parseSessionJournalFields,
   runObsidian,
+  type SessionJournalFields,
   safeReaddir,
+  sessionScanRoots,
+  setVaultProperty,
+  shortSessionId,
   summarizeWithClaude,
   updateJournalFrontmatter,
 } from "./shared.ts"
@@ -47,7 +58,18 @@ export interface RewriteResult {
   plansProcessed: number
   calloutsCreated: number
   revisionsWritten: number
+  /** Session timeline callouts emitted; present only when `[session] journal` is on. */
+  sessionsWritten?: number
   errors: string[]
+}
+
+/** A session entry to re-emit during a journal rewrite. */
+export interface SessionDayEntry extends SessionJournalFields {
+  /** Vault path of the session doc, no .md */
+  sessionDocPath: string
+  shortId: string
+  project: string
+  modelLabel: string
 }
 
 interface CliArgs {
@@ -188,11 +210,90 @@ export function discoverDays(vaultPath: string, config: Config): DayInfo[] {
   return [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
-/** Extract extra frontmatter fields not covered by parsePlanFrontmatter (model, source, duration). */
+/** Epoch ms of an ISO-ish timestamp; +Infinity when unparseable (sorts last). */
+function timeKey(iso: string): number {
+  const t = Date.parse(iso)
+  return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY
+}
+
+/** Read a scalar (optionally double-quoted) frontmatter value. */
+function fmScalar(fm: string, key: string): string | undefined {
+  const m = fm.match(new RegExp(`^${key}:[ \\t]*"?([^"\\n]*)"?[ \\t]*$`, "m"))
+  const v = m?.[1].trim()
+  return v ? v : undefined
+}
+
+/**
+ * Collect the session timeline entries recorded for one journal day. Walks
+ * `<root>/<project>/*.md` under every `sessionScanRoots` root (missing or empty
+ * roots are skipped), keeps docs whose `journal_entry` is `journalPath`,
+ * de-duplicates by `session_id` (first root wins) and sorts by `first_prompt_at`.
+ */
+export function collectSessionEntriesForDay(
+  vaultPath: string,
+  config: Config,
+  journalPath: string,
+): SessionDayEntry[] {
+  const target = journalPath.replace(/\.md$/, "")
+  const byId = new Map<string, SessionDayEntry>()
+
+  for (const root of sessionScanRoots(config.session)) {
+    if (!root) continue // never scan the vault root
+    const rootAbs = join(vaultPath, root)
+    for (const projectDir of safeReaddir(rootAbs)) {
+      const projectAbs = join(rootAbs, projectDir)
+      if (!isDir(projectAbs)) continue
+      for (const file of safeReaddir(projectAbs)) {
+        if (!file.endsWith(".md")) continue
+        const fileAbs = join(projectAbs, file)
+        let content: string
+        try {
+          if (isDir(fileAbs)) continue
+          content = readFileSync(fileAbs, "utf-8")
+        } catch {
+          continue
+        }
+        const fields = parseSessionJournalFields(content)
+        if (!fields || fields.journal_entry.replace(/\.md$/, "") !== target) continue
+
+        const fm = content.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""
+        const name = file.slice(0, -3)
+        const sessionId = fmScalar(fm, "session_id")
+        const shortId = sessionId
+          ? shortSessionId(sessionId)
+          : (name.match(/^\d{3,}-(.+)$/)?.[1] ?? name)
+        const key = sessionId ?? shortId
+        if (byId.has(key)) continue
+
+        const contextWindow = parseInt(fmScalar(fm, "context_window") ?? "", 10)
+        byId.set(key, {
+          ...fields,
+          sessionDocPath: `${root}/${projectDir}/${name}`,
+          shortId,
+          project: fmScalar(fm, "project") ?? "",
+          modelLabel: formatModelLabel(
+            fmScalar(fm, "model"),
+            Number.isFinite(contextWindow) ? contextWindow : undefined,
+          ),
+        })
+      }
+    }
+  }
+
+  // Stable sort; unparseable times (+Infinity) compare equal to each other and sort last
+  return [...byId.values()].sort((a, b) => {
+    const ka = timeKey(a.first_prompt_at)
+    const kb = timeKey(b.first_prompt_at)
+    return ka === kb ? 0 : ka < kb ? -1 : 1
+  })
+}
+
+/** Extract extra frontmatter fields not covered by parsePlanFrontmatter (model, source, duration, session id). */
 function parseExtraFrontmatter(content: string): {
   model?: string
   source?: string
   duration?: string
+  sessionShortId?: string
 } {
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
   if (!fmMatch) return {}
@@ -201,11 +302,14 @@ function parseExtraFrontmatter(content: string): {
   const modelMatch = fm.match(/^model:\s*(.+)/m)
   const sourceMatch = fm.match(/^source:\s*(.+)/m)
   const durationMatch = fm.match(/^duration:\s*"?([^"\n]+)"?/m)
+  // session: "[[<session doc path>|<short id>]]"
+  const sessionMatch = fm.match(/^session:\s*"?\[\[[^|\]\n]*\|([^\]\n]+)\]\]/m)
 
   return {
     model: modelMatch ? modelMatch[1].trim() : undefined,
     source: sourceMatch ? sourceMatch[1].trim() : undefined,
     duration: durationMatch ? durationMatch[1].trim() : undefined,
+    sessionShortId: sessionMatch ? sessionMatch[1].trim() : undefined,
   }
 }
 
@@ -248,6 +352,10 @@ interface PlanDirData {
   modelLabel: string
   ampmTime: string
   planTags: string
+  /** Epoch ms of the plan's `created` datetime, when present (timeline ordering). */
+  datetimeMs?: number
+  /** Short session id from the note's `session:` link, when present. */
+  sessionShortId?: string
   hasSummary: boolean
   summaryContent?: string
   summaryModelLabel?: string
@@ -282,6 +390,43 @@ async function runWithConcurrency<T, R>(
   return results
 }
 
+/** One entry of the merged session/plan timeline written in Phase 3. */
+type TimelineItem =
+  | { kind: "session"; key: number; order: number; entry: SessionDayEntry }
+  | { kind: "plan"; key: number; order: number; data: PlanDirData }
+
+/**
+ * Merge session entries (keyed by `first_prompt_at`) and plans (keyed by their
+ * `created` datetime) into one time-ordered list. A plan with no datetime keeps its
+ * position right after the previous plan. A plan belonging to one of the sessions is
+ * never ordered before that session (minute-precision plan times vs second-precision
+ * prompt times), so its revisions always land inside the session's callout. Ties put
+ * sessions first; otherwise input order is preserved.
+ */
+function buildTimeline(sessions: SessionDayEntry[], plans: PlanDirData[]): TimelineItem[] {
+  const sessionKeys = new Map<string, number>()
+  const items: TimelineItem[] = sessions.map((entry, order) => {
+    const key = timeKey(entry.first_prompt_at)
+    if (!sessionKeys.has(entry.shortId)) sessionKeys.set(entry.shortId, key)
+    return { kind: "session", key, order, entry }
+  })
+
+  let prev = Number.NEGATIVE_INFINITY
+  plans.forEach((data, order) => {
+    let key = data.datetimeMs ?? prev
+    const sessionKey = data.sessionShortId ? sessionKeys.get(data.sessionShortId) : undefined
+    if (sessionKey !== undefined && sessionKey > key) key = sessionKey
+    prev = key
+    items.push({ kind: "plan", key, order, data })
+  })
+
+  const rank = (i: TimelineItem): number => (i.kind === "session" ? 0 : 1)
+  return items.sort((a, b) => {
+    if (a.key !== b.key) return a.key < b.key ? -1 : 1
+    return rank(a) - rank(b) || a.order - b.order
+  })
+}
+
 /** Rewrite the journal for a specific day from existing vault plan/summary/activity notes. */
 export async function rewriteJournal(
   dateStr: string,
@@ -305,12 +450,19 @@ export async function rewriteJournal(
   const journalFullPath = join(vaultPath, ensureMdExt(journalPath))
   const backupPath = journalFullPath.replace(/\.md$/, ".bak.md")
 
+  // Session timeline entries recorded for this day (only when the feature is on)
+  const sessionsOn = isSessionJournalEnabled(config)
+  const sessionEntries = sessionsOn
+    ? collectSessionEntriesForDay(vaultPath, config, journalPath)
+    : []
+
   // Find plan directories for this day
   const planDirNames = findPlanDirsIn(planDateDir)
-  if (planDirNames.length === 0) {
+  if (planDirNames.length === 0 && sessionEntries.length === 0) {
     result.errors.push(`No plan directories found in ${planDatePath}`)
     return result
   }
+  if (sessionsOn) result.sessionsWritten = 0
 
   // Backup existing journal via Obsidian CLI to keep the vault index in sync.
   // Using renameSync would leave a stale index entry, causing obsidian create
@@ -389,6 +541,11 @@ export async function rewriteJournal(
         planTags,
         hasSummary: false,
       }
+      if (sessionsOn) {
+        const ms = fm.datetime ? Date.parse(fm.datetime) : Number.NaN
+        if (Number.isFinite(ms)) data.datetimeMs = ms
+        data.sessionShortId = extra.sessionShortId
+      }
 
       // Check for summary.md
       const summaryFilePath = join(planDirAbsolute, "summary.md")
@@ -466,7 +623,7 @@ export async function rewriteJournal(
   const allTagsList: string[] = []
   let plansCount = 0
 
-  for (const data of planDataList) {
+  const emitPlan = async (data: PlanDirData, sessionMarker?: string): Promise<void> => {
     // Resolve plan summary
     let planSummary: string
     let planSummaryTags: string
@@ -499,9 +656,12 @@ export async function rewriteJournal(
         journalPath,
         vaultPath,
         config.vault,
+        undefined,
+        sessionMarker,
       )
     }
-    result.calloutsCreated++
+    // A plan merged into its session's callout does not create a callout of its own
+    if (sessionMarker === undefined) result.calloutsCreated++
     result.revisionsWritten++
 
     if (data.project) allProjects.add(data.project)
@@ -540,6 +700,8 @@ export async function rewriteJournal(
           journalPath,
           vaultPath,
           config.vault,
+          undefined,
+          sessionMarker,
         )
       }
       result.revisionsWritten++
@@ -547,6 +709,47 @@ export async function rewriteJournal(
     }
 
     result.plansProcessed++
+  }
+
+  const emittedSessions: SessionDayEntry[] = []
+  const emitSession = (entry: SessionDayEntry): void => {
+    const promptAt = new Date(entry.first_prompt_at)
+    const timeLabel = Number.isNaN(promptAt.getTime())
+      ? "Session"
+      : formatEntryTimeLabel(promptAt, date)
+    if (!options.dryRun) {
+      const callout = formatSessionCallout({
+        shortId: entry.shortId,
+        title: entry.journal_title,
+        summary: entry.journal_summary,
+        tags: entry.journal_tags,
+        host: entry.host,
+        project: entry.project,
+        modelLabel: entry.modelLabel,
+        sessionDocPath: entry.sessionDocPath,
+        timeLabel,
+      })
+      appendToJournal(`\n\n${callout}`, journalPath, config.vault)
+    }
+    result.calloutsCreated++
+    result.sessionsWritten = (result.sessionsWritten ?? 0) + 1
+    emittedSessions.push(entry)
+  }
+
+  if (!sessionsOn) {
+    // Legacy path: plans in directory order, no session markers
+    for (const data of planDataList) await emitPlan(data)
+  } else {
+    // Merged timeline; a plan whose session is on this day nests in that session's callout
+    const sessionIds = new Set(sessionEntries.map((e) => e.shortId))
+    for (const item of buildTimeline(sessionEntries, planDataList)) {
+      if (item.kind === "session") {
+        emitSession(item.entry)
+      } else {
+        const id = item.data.sessionShortId
+        await emitPlan(item.data, id && sessionIds.has(id) ? formatSessionMarker(id) : undefined)
+      }
+    }
   }
 
   // Set journal frontmatter — call once per plan to increment the plans counter correctly
@@ -568,6 +771,31 @@ export async function rewriteJournal(
         config.vault,
       )
     }
+  }
+
+  // Session entries: idempotent type/date/day + projects/tags merge per session (plans
+  // counter untouched), then the absolute sessions count once
+  if (!options.dryRun && emittedSessions.length > 0) {
+    for (const entry of emittedSessions) {
+      updateJournalFrontmatter(
+        journalPath,
+        {
+          date: dateParts.dateKey,
+          day: getDayName(date),
+          project: entry.project,
+          tags: entry.journal_tags,
+        },
+        config.vault,
+        { incrementPlans: false },
+      )
+    }
+    setVaultProperty(
+      journalPath,
+      "sessions",
+      String(emittedSessions.length),
+      "number",
+      config.vault,
+    )
   }
 
   return result
