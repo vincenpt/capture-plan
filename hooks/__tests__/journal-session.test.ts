@@ -117,6 +117,26 @@ describe("journal-session", () => {
     ])
   })
 
+  it("merge does not duplicate host already in meta", () => {
+    const merged = mergeSessionIntoBlock(planLines, blockOf(planLines, { title: header }), entry)
+    expect(merged[1]).toBe("> `capture-plan` · `host-a` · `opus-5-5` %%session:3f78c7aa%%")
+  })
+
+  it("merge does not duplicate model already in meta", () => {
+    const lines = [`> [!plan]+ ${header}`, "> `capture-plan` · `host-a` · `opus-5-5`", "> s"]
+    const merged = mergeSessionIntoBlock(lines, blockOf(lines, { title: header }), { ...entry, host: "host-b" })
+    expect(merged[1]).toBe("> `capture-plan` · `host-a` · `opus-5-5` · `host-b` %%session:3f78c7aa%%")
+  })
+
+  it("merge with empty modelLabel adds no model segment", () => {
+    const merged = mergeSessionIntoBlock(planLines, blockOf(planLines, { title: header }), {
+      ...entry,
+      host: "host-b",
+      modelLabel: "",
+    })
+    expect(merged[1]).toBe("> `capture-plan` · `host-a` · `host-b` %%session:3f78c7aa%%")
+  })
+
   it("merge is idempotent", () => {
     const merged = mergeSessionIntoBlock(planLines, blockOf(planLines, { title: header }), entry)
     const again = mergeSessionIntoBlock(merged, blockOf(merged, { marker: "%%session:3f78c7aa%%" }), entry)

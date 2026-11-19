@@ -107,7 +107,11 @@ export function mergeSessionIntoBlock(lines: string[], block: CalloutBlock, e: S
   const link = `[[${e.sessionDocPath}|session]]`
   if (lines.slice(block.start, block.end + 1).some((l) => l.includes(link))) return lines
   const existing = lines[block.metaIdx].replace(MARKER_STRIP_RE, "").trimEnd()
-  const meta = `${existing} · \`${e.host}\`${e.modelLabel ? ` · \`${e.modelLabel}\`` : ""} ${formatSessionMarker(e.shortId)}`
+  const segments = [e.host, e.modelLabel]
+    .filter(Boolean)
+    .map((s) => `\`${s}\``)
+    .filter((seg) => !existing.includes(seg))
+  const meta = `${[existing, ...segments].join(" · ")} ${formatSessionMarker(e.shortId)}`
   const inserted = [`> ${link} · ${e.timeLabel}`, `> ${e.summary}`]
   const tags = formatHashtags(e.tags)
   if (tags) inserted.push(`> ${tags}`)
