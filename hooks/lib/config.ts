@@ -437,11 +437,7 @@ export async function summarizeSession(
   if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
     return {
       title: prompt.slice(0, 60),
-      summary:
-        reply
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 200) || "Mock summary",
+      summary: reply.replace(/\s+/g, " ").trim().slice(0, 200) || "Mock summary",
       tags: "e2e-test",
     }
   }

@@ -474,7 +474,12 @@ describe("session journal fields", () => {
   })
 
   it("parses a partial doc with only journal_entry", () => {
-    const doc = ['---', "type: session", 'journal_entry: "[[Claude/Journal/2026/11/19-Thursday|19-Thursday]]"', '---',  ].join("\n")
+    const doc = [
+      "---",
+      "type: session",
+      'journal_entry: "[[Claude/Journal/2026/11/19-Thursday|19-Thursday]]"',
+      "---",
+    ].join("\n")
     expect(parseSessionJournalFields(doc)).toEqual({
       journal_entry: "Claude/Journal/2026/11/19-Thursday",
       journal_title: "",

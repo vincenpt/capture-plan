@@ -58,8 +58,12 @@ describe("journal-session", () => {
   })
 
   it("time label adds date when prompt day differs", () => {
-    expect(formatEntryTimeLabel(new Date(2026, 10, 17, 9, 14), new Date(2026, 10, 19))).toBe("2026-11-17 9:14 AM")
-    expect(formatEntryTimeLabel(new Date(2026, 10, 19, 21, 5), new Date(2026, 10, 19))).toBe("9:05 PM")
+    expect(formatEntryTimeLabel(new Date(2026, 10, 17, 9, 14), new Date(2026, 10, 19))).toBe(
+      "2026-11-17 9:14 AM",
+    )
+    expect(formatEntryTimeLabel(new Date(2026, 10, 19, 21, 5), new Date(2026, 10, 19))).toBe(
+      "9:05 PM",
+    )
   })
 
   it("finds block by marker even after header rename", () => {
@@ -77,8 +81,17 @@ describe("journal-session", () => {
   })
 
   it("title fallback skips callouts carrying another session's marker", () => {
-    const lines = ["> [!plan]+ Same Title", "> meta %%session:aaaaaaaa%%", "", "> [!plan]+ Same Title", "> meta", "> body"]
-    expect(findCalloutBlock(lines, { marker: "%%session:bbbbbbbb%%", title: "Same Title" })?.start).toBe(3)
+    const lines = [
+      "> [!plan]+ Same Title",
+      "> meta %%session:aaaaaaaa%%",
+      "",
+      "> [!plan]+ Same Title",
+      "> meta",
+      "> body",
+    ]
+    expect(
+      findCalloutBlock(lines, { marker: "%%session:bbbbbbbb%%", title: "Same Title" })?.start,
+    ).toBe(3)
   })
 
   it("title fallback without marker matches legacy unmarked block", () => {
@@ -98,7 +111,13 @@ describe("journal-session", () => {
   })
 
   const header = "9:10 AM · Fix duplicate capture dirs"
-  const planLines = [`> [!plan]+ ${header}`, "> `capture-plan` · `host-a`", "> plan summary", "", "next"]
+  const planLines = [
+    `> [!plan]+ ${header}`,
+    "> `capture-plan` · `host-a`",
+    "> plan summary",
+    "",
+    "next",
+  ]
 
   it("merge adds host/model to meta and inserts link+summary after meta", () => {
     const merged = mergeSessionIntoBlock(planLines, blockOf(planLines, { title: header }), {
@@ -124,8 +143,13 @@ describe("journal-session", () => {
 
   it("merge does not duplicate model already in meta", () => {
     const lines = [`> [!plan]+ ${header}`, "> `capture-plan` · `host-a` · `opus-5-5`", "> s"]
-    const merged = mergeSessionIntoBlock(lines, blockOf(lines, { title: header }), { ...entry, host: "host-b" })
-    expect(merged[1]).toBe("> `capture-plan` · `host-a` · `opus-5-5` · `host-b` %%session:3f78c7aa%%")
+    const merged = mergeSessionIntoBlock(lines, blockOf(lines, { title: header }), {
+      ...entry,
+      host: "host-b",
+    })
+    expect(merged[1]).toBe(
+      "> `capture-plan` · `host-a` · `opus-5-5` · `host-b` %%session:3f78c7aa%%",
+    )
   })
 
   it("merge with empty modelLabel adds no model segment", () => {
@@ -139,7 +163,11 @@ describe("journal-session", () => {
 
   it("merge is idempotent", () => {
     const merged = mergeSessionIntoBlock(planLines, blockOf(planLines, { title: header }), entry)
-    const again = mergeSessionIntoBlock(merged, blockOf(merged, { marker: "%%session:3f78c7aa%%" }), entry)
+    const again = mergeSessionIntoBlock(
+      merged,
+      blockOf(merged, { marker: "%%session:3f78c7aa%%" }),
+      entry,
+    )
     expect(again).toEqual(merged)
   })
 
@@ -154,7 +182,11 @@ describe("journal-session", () => {
     const lines = ["> [!plan]+ T", "> meta", "> body"]
     const out = ensureMarkerOnBlock(lines, blockOf(lines, { title: "T" }), "%%session:3f78c7aa%%")
     expect(out[1]).toBe("> meta %%session:3f78c7aa%%")
-    const again = ensureMarkerOnBlock(out, blockOf(out, { marker: "%%session:3f78c7aa%%" }), "%%session:zzzzzzzz%%")
+    const again = ensureMarkerOnBlock(
+      out,
+      blockOf(out, { marker: "%%session:3f78c7aa%%" }),
+      "%%session:zzzzzzzz%%",
+    )
     expect(again).toEqual(out)
   })
 })

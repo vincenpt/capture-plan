@@ -356,7 +356,9 @@ describe("session summary", () => {
 
   it("parses three lines", () => {
     expect(
-      parseSessionSummaryOutput("Fix capture dirs\nTightened the Stop guard.\ncapture-dirs, hooks\n"),
+      parseSessionSummaryOutput(
+        "Fix capture dirs\nTightened the Stop guard.\ncapture-dirs, hooks\n",
+      ),
     ).toEqual({
       title: "Fix capture dirs",
       summary: "Tightened the Stop guard.",

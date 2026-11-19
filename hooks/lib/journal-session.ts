@@ -57,7 +57,10 @@ function blockEnd(lines: string[], start: number): number {
 }
 
 /** Locate a callout block by session marker, falling back to a legacy `[!plan]` title match. */
-export function findCalloutBlock(lines: string[], q: { marker?: string; title?: string }): CalloutBlock | null {
+export function findCalloutBlock(
+  lines: string[],
+  q: { marker?: string; title?: string },
+): CalloutBlock | null {
   const blocks: CalloutBlock[] = []
   for (let i = 0; i < lines.length; i++) {
     const m = HEADER_RE.exec(lines[i])
@@ -88,7 +91,11 @@ export function findCalloutBlock(lines: string[], q: { marker?: string; title?: 
 
 /** Render a full session callout. */
 export function formatSessionCallout(e: SessionCalloutEntry): string {
-  const meta = [e.project && `\`${e.project}\``, `\`${e.host}\``, e.modelLabel && `\`${e.modelLabel}\``]
+  const meta = [
+    e.project && `\`${e.project}\``,
+    `\`${e.host}\``,
+    e.modelLabel && `\`${e.modelLabel}\``,
+  ]
     .filter(Boolean)
     .join(" · ")
   const out = [
@@ -103,7 +110,11 @@ export function formatSessionCallout(e: SessionCalloutEntry): string {
 }
 
 /** Merge a session into an existing callout block (idempotent). */
-export function mergeSessionIntoBlock(lines: string[], block: CalloutBlock, e: SessionCalloutEntry): string[] {
+export function mergeSessionIntoBlock(
+  lines: string[],
+  block: CalloutBlock,
+  e: SessionCalloutEntry,
+): string[] {
   const link = `[[${e.sessionDocPath}|session]]`
   if (lines.slice(block.start, block.end + 1).some((l) => l.includes(link))) return lines
   const existing = lines[block.metaIdx].replace(MARKER_STRIP_RE, "").trimEnd()
@@ -121,14 +132,22 @@ export function mergeSessionIntoBlock(lines: string[], block: CalloutBlock, e: S
 }
 
 /** Splice revision lines after the last `>` line of the block. */
-export function insertRevisionIntoBlock(lines: string[], block: CalloutBlock, revision: string): string[] {
+export function insertRevisionIntoBlock(
+  lines: string[],
+  block: CalloutBlock,
+  revision: string,
+): string[] {
   const out = lines.slice()
   out.splice(block.end + 1, 0, ...revision.split("\n"))
   return out
 }
 
 /** Append the marker to the block's meta line unless it already carries a session marker. */
-export function ensureMarkerOnBlock(lines: string[], block: CalloutBlock, marker: string): string[] {
+export function ensureMarkerOnBlock(
+  lines: string[],
+  block: CalloutBlock,
+  marker: string,
+): string[] {
   if (lines[block.metaIdx].includes(MARKER_PREFIX)) return lines
   const out = lines.slice()
   out[block.metaIdx] = `${lines[block.metaIdx]} ${marker}`
