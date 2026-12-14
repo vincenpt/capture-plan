@@ -314,7 +314,7 @@ export function formatJournalCallout(
 
 /** Escape content for the Obsidian CLI append command: newlines and wikilink pipes. */
 export function escapeForObsidianAppend(content: string): string {
-  // Note: Bun.spawnSync passes args directly (no shell), so real newlines work.
+  // Note: runCommandSync passes args directly (no shell), so real newlines work.
   // Escaping to literal \n causes Obsidian CLI to crash (exit 255) on Windows.
   // Only escape pipe chars inside wikilinks for the append command.
   return content.replace(/\[\[([^\]]*?)\|([^\]]*?)\]\]/g, "[[$1\\|$2]]")

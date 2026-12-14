@@ -19,16 +19,15 @@ import {
   debugLog,
   decideRecapture,
   deleteVaultState,
-  detectCcVersion,
   durationSeconds,
   ensureSessionRelocated,
   extractTitle,
   findTranscriptPath,
-  formatCcVersionYaml,
   formatDuration,
   formatJournalRevision,
   formatModelLabel,
   formatModelYaml,
+  formatProvenanceYaml,
   formatSessionMarker,
   formatSessionYaml,
   formatStopText,
@@ -37,6 +36,7 @@ import {
   formatToolsNoteContent,
   getDateParts,
   getDayName,
+  getHarnessInfo,
   getJournalPath,
   getPlanDatePath,
   getProjectName,
@@ -149,8 +149,9 @@ export async function buildSuperpowersState(
   )
   const modelYaml = formatModelYaml(planStats, contextCap)
   const spHint = readContextHintFull(sessionId)
-  const ccVersion = detectCcVersion() ?? spHint?.cc_version
-  const ccVersionYaml = formatCcVersionYaml(ccVersion)
+  const h = getHarnessInfo()
+  const version = h.version ?? spHint?.cc_version
+  const provenanceYaml = formatProvenanceYaml({ ...h, ...(version ? { version } : {}) })
 
   const spSessionYaml = formatSessionYaml(
     sessionId,
@@ -162,7 +163,7 @@ export async function buildSuperpowersState(
   const noteContent = `---
 type: plan
 date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${spSessionYaml}${ccVersionYaml}${modelYaml}
+created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${spSessionYaml}${provenanceYaml}${modelYaml}
 source: superpowers${primary.filePath ? `\nspec_file: "${primary.filePath}"` : ""}
 ---
 # ${title}
@@ -244,7 +245,9 @@ ${stripTitleLine(spec.content)}
     project,
     tags: newTags,
     model: planStats?.model,
-    cc_version: ccVersion,
+    cc_version: h.harness === "claude" ? version : undefined,
+    oc_version: h.harness === "opencode" ? version : undefined,
+    harness: h.harness,
     planStats: planStats ?? undefined,
     source: "superpowers",
     spec_path: primary.filePath,
@@ -324,8 +327,9 @@ export async function buildSkillState(
   )
   const modelYaml = formatModelYaml(planStats, contextCap)
   const skillHint = readContextHintFull(sessionId)
-  const ccVersion = detectCcVersion() ?? skillHint?.cc_version
-  const ccVersionYaml = formatCcVersionYaml(ccVersion)
+  const h = getHarnessInfo()
+  const version = h.version ?? skillHint?.cc_version
+  const provenanceYaml = formatProvenanceYaml({ ...h, ...(version ? { version } : {}) })
 
   // Build skills YAML list
   const skillNames = invocations.map((inv) => inv.skill)
@@ -368,7 +372,7 @@ export async function buildSkillState(
   const noteContent = `---
 type: activity
 date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${skillSessionYaml}${ccVersionYaml}${modelYaml}
+created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${skillSessionYaml}${provenanceYaml}${modelYaml}
 source: skill
 skills:
 ${skillsYaml}
@@ -441,7 +445,9 @@ ${contextText || "_No context captured_"}
     project,
     tags: newTags,
     model: planStats?.model,
-    cc_version: ccVersion,
+    cc_version: h.harness === "claude" ? version : undefined,
+    oc_version: h.harness === "opencode" ? version : undefined,
+    harness: h.harness,
     planStats: planStats ?? undefined,
     source: "skill",
     skill_name: uniqueSkills.join(","),
@@ -873,8 +879,10 @@ async function main(): Promise<void> {
       sessionId,
     )
     const modelYaml = formatModelYaml(transcriptStats, contextCap)
-    const ccVersion = state.cc_version ?? mainHint?.cc_version
-    const ccVersionYaml = formatCcVersionYaml(ccVersion)
+    const h = getHarnessInfo()
+    const version = h.version ?? state.cc_version ?? mainHint?.cc_version
+    const provenanceYaml = formatProvenanceYaml({ ...h, ...(version ? { version } : {}) })
+    const ccVersion = h.harness === "claude" ? version : undefined
 
     const noteContent = `---
 type: summary
@@ -882,7 +890,7 @@ date: ${dateKey}
 created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}
 plan: "[[${state.plan_dir}/${state.source === "skill" ? "activity" : "plan"}|${state.plan_title.replace(/"/g, '\\"')}]]"
 duration: "${duration}"
-duration_s: ${durationSeconds(durationMs)}${ccVersionYaml}${modelYaml}
+duration_s: ${durationSeconds(durationMs)}${provenanceYaml}${modelYaml}
 ---
 # Done: ${state.plan_title}
 

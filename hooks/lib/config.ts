@@ -4,7 +4,6 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
-import { runCommandSync } from "./spawn.ts"
 import { debugLog } from "./text.ts"
 import {
   type BasesConfig,
@@ -19,6 +18,15 @@ import {
   WATERMARK_KEYS,
 } from "./types.ts"
 
+export {
+  detectCcVersion,
+  formatProvenanceYaml,
+  getHarnessInfo,
+  type HarnessInfo,
+  type HarnessName,
+  parseCcVersion,
+  setHarnessInfoProvider,
+} from "./harness.ts"
 export {
   claudeSummarizer,
   getSummarizer,
@@ -435,23 +443,6 @@ export function mergePriorWatermarks(hint: ContextHint, prior: ContextHint | nul
   const merged: ContextHint = { ...hint }
   for (const key of WATERMARK_KEYS) copyHintKey(merged, prior, key)
   return merged
-}
-
-/** Parse Claude Code version from `claude --version` output (e.g. "2.1.89 (Claude Code)"). */
-export function parseCcVersion(raw: string): string | undefined {
-  const match = raw.trim().match(/^(\d+\.\d+\.\d+)/)
-  return match ? `v${match[1]}` : undefined
-}
-
-/** Detect the installed Claude Code version by running `claude --version`. */
-export function detectCcVersion(): string | undefined {
-  try {
-    const result = runCommandSync(["claude", "--version"])
-    if (result.exitCode !== 0) return undefined
-    return parseCcVersion(result.stdout)
-  } catch {
-    return undefined
-  }
 }
 
 /** Resolve the context window cap from config, session hint, or peak usage heuristic. */

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import type { TranscriptStats } from "../transcript.ts"
 import type { DateScheme } from "./dates.ts"
+import type { HarnessName } from "./harness.ts"
 import { pluginRoot } from "./runtime.ts"
 
 /** Configuration for a single path section (plan or journal). */
@@ -81,8 +82,10 @@ export interface SessionState {
   tags?: string
   model?: string
   cc_version?: string
+  harness?: HarnessName
+  oc_version?: string
   planStats?: TranscriptStats
-  source?: "plan-mode" | "superpowers" | "skill"
+  source?: "plan-mode" | "superpowers" | "skill" | "opencode"
   spec_path?: string
   skill_name?: string
   completed?: boolean
@@ -113,6 +116,8 @@ export interface ContextHint {
   context_cap?: number
   model?: string
   cc_version?: string
+  harness?: HarnessName
+  oc_version?: string
   source: string
   session_enabled: boolean
   transcript_path?: string

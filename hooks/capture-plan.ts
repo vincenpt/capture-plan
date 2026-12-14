@@ -13,19 +13,19 @@ import {
   cleanupStaleStates,
   createVaultNote,
   debugLog,
-  detectCcVersion,
   ensureSessionRelocated,
   extractTitle,
   findTranscriptPath,
-  formatCcVersionYaml,
   formatJournalRevision,
   formatModelLabel,
   formatModelYaml,
+  formatProvenanceYaml,
   formatSessionMarker,
   formatSessionYaml,
   formatTagsYaml,
   getDateParts,
   getDayName,
+  getHarnessInfo,
   getJournalPath,
   getPlanDatePath,
   getProjectName,
@@ -190,8 +190,9 @@ async function main(): Promise<void> {
     const contextCap = resolveContextCap(stats?.peakTurnContext ?? 0, config.context_cap, sessionId)
     const modelYaml = formatModelYaml(stats, contextCap)
     const planHint = readContextHintFull(sessionId)
-    const ccVersion = detectCcVersion() ?? planHint?.cc_version
-    const ccVersionYaml = formatCcVersionYaml(ccVersion)
+    const h = getHarnessInfo()
+    const version = h.version ?? planHint?.cc_version
+    const provenanceYaml = formatProvenanceYaml({ ...h, ...(version ? { version } : {}) })
 
     const sessionEnabled = config.session.enabled ?? false
     const resolvedSessionDocPath = ensureSessionRelocated({
@@ -212,7 +213,7 @@ async function main(): Promise<void> {
     const noteContent = `---
 type: plan
 date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${sessionYaml}${ccVersionYaml}${modelYaml}
+created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${sessionYaml}${provenanceYaml}${modelYaml}
 ---
 # ${title}
 
@@ -283,7 +284,9 @@ ${stripTitleLine(planContent)}
       project,
       tags: newTags,
       model: stats?.model,
-      cc_version: ccVersion,
+      cc_version: h.harness === "claude" ? version : undefined,
+      oc_version: h.harness === "opencode" ? version : undefined,
+      harness: h.harness,
       planStats: stats ?? undefined,
       source: "plan-mode",
     }
