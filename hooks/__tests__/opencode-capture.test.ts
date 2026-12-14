@@ -287,6 +287,10 @@ describe("onSessionIdle", () => {
     const toolsStats = contentOf(createCallsFor(calls, "tools-stats")[0])
     expect(toolsStats).toContain("harness: opencode")
     expect(toolsStats).toContain('oc_version: "0.1.0"')
+    expect(toolsStats).not.toContain('plan: "')
+
+    const toolsLog = contentOf(createCallsFor(calls, "tools-log")[0])
+    expect(toolsLog).not.toContain('plan: "')
 
     const stored = storage.get("oc-capture:oc-session-1") as {
       messageCount: number

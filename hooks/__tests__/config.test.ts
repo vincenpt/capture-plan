@@ -9,6 +9,8 @@ import {
   getUserConfigDir,
   isSessionJournalEnabled,
   loadConfig,
+  loadProjectConfigLayers,
+  loadToml,
   parseSessionSummaryOutput,
   projectSlug,
   resolveHostLabel,
@@ -424,9 +426,42 @@ describe("loadConfig – opencode project layer", () => {
   it("leaves the project layer empty when neither file exists", async () => {
     const dir = makeDir({})
     try {
-      const config = await loadConfig(dir)
-      expect(config.project_name).toBeUndefined()
-      expect(config.warnings).toBeUndefined()
+      // Assert only the project-local layer, so this never depends on the machine's
+      // real user-global config (which may set project_name, misplaced keys, etc.).
+      expect(await loadProjectConfigLayers(dir)).toEqual([null, null])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("loadToml", () => {
+  it("parses a real TOML file into an object", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cp-load-toml-"))
+    const path = join(dir, "capture-plan.toml")
+    writeFileSync(path, 'vault = "V"\n[plan]\npath = "P"\n', "utf8")
+    try {
+      expect(await loadToml(path)).toEqual({ vault: "V", plan: { path: "P" } })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("returns null for a malformed TOML file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cp-load-toml-bad-"))
+    const path = join(dir, "capture-plan.toml")
+    writeFileSync(path, "vault = [unclosed\n", "utf8")
+    try {
+      expect(await loadToml(path)).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("returns null when the file does not exist", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cp-load-toml-missing-"))
+    try {
+      expect(await loadToml(join(dir, "nope.toml"))).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
