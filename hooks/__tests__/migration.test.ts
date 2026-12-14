@@ -9,6 +9,7 @@ import {
   executeMoves,
   parseDateFromPath,
 } from "../lib/migration.ts"
+import * as spawn from "../lib/spawn.ts"
 
 let tempDir: string
 
@@ -71,22 +72,22 @@ function walkFilePaths(dir: string, prefix = ""): string[] {
 }
 
 /**
- * Mock Bun.spawnSync to simulate the Obsidian CLI using the real filesystem.
+ * Mock runCommandSync to simulate the Obsidian CLI using the real filesystem.
  * The mock maps vault-relative paths to absolute paths under tempDir.
  */
 function mockObsidianCli(): ReturnType<typeof spyOn> {
-  return spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  return spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     const ok = (stdout = "") => ({
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(stdout),
-      stderr: Buffer.from(""),
+      stdout,
+      stderr: "",
     })
     const err = (msg = "Error: not found") => ({
       exitCode: 1,
       success: false,
-      stdout: Buffer.from(msg),
-      stderr: Buffer.from(""),
+      stdout: msg,
+      stderr: "",
     })
 
     // Extract common args
@@ -195,7 +196,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
     }
 
     return ok()
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
 }
 
 describe("classifyDateEntry", () => {

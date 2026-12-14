@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { summarizeSession } from "../lib/config.ts"
+import type { SpawnHandle, SyncResult } from "../lib/spawn.ts"
+import * as spawn from "../lib/spawn.ts"
 import {
   appendToJournal,
   createVaultNote,
@@ -12,28 +14,24 @@ import {
   summarizeWithClaude,
 } from "../shared.ts"
 
-// ---- Type-safe mock helpers for Bun process APIs ----
-
-type SpawnSyncResult = ReturnType<typeof Bun.spawnSync>
-type SpawnResult = ReturnType<typeof Bun.spawn>
+// ---- Type-safe mock helpers for the cross-runtime spawn seam ----
 
 function spawnSyncResult(overrides: {
   stdout?: string
   stderr?: string
   exitCode?: number
   success?: boolean
-}): SpawnSyncResult {
+}): SyncResult {
   return {
-    stdout: Buffer.from(overrides.stdout ?? ""),
-    stderr: Buffer.from(overrides.stderr ?? ""),
+    stdout: overrides.stdout ?? "",
+    stderr: overrides.stderr ?? "",
     exitCode: overrides.exitCode ?? 0,
     success: overrides.success ?? true,
-  } as SpawnSyncResult
+  }
 }
 
 interface SpawnSyncCall {
   cmd: string[]
-  opts: unknown
 }
 
 // ---- runObsidian ----
@@ -46,29 +44,24 @@ describe("runObsidian", () => {
   })
 
   it("calls obsidian without vault", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
 
     const result = runObsidian(["create", "path=test"])
     expect(result).toEqual({ stdout: "ok", stderr: "", exitCode: 0 })
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "create", "path=test"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    })
+    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "create", "path=test"])
+    expect(spawnSyncSpy.mock.calls.length).toBeGreaterThan(0)
   })
 
   it("calls obsidian with vault", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
 
     const result = runObsidian(["create", "path=test"], "MyVault")
     expect(result).toEqual({ stdout: "ok", stderr: "", exitCode: 0 })
-    expect(spawnSyncSpy).toHaveBeenCalledWith(
-      ["obsidian", "vault=MyVault", "create", "path=test"],
-      { stdout: "pipe", stderr: "pipe" },
-    )
+    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "create", "path=test"])
   })
 
   it("trims stdout whitespace", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "  trimmed  \n" }),
     )
 
@@ -77,7 +70,7 @@ describe("runObsidian", () => {
   })
 
   it("returns exitCode 1 when stdout starts with Error:", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: 'Error: File "test.md" not found.', exitCode: 0 }),
     )
 
@@ -87,7 +80,7 @@ describe("runObsidian", () => {
   })
 
   it("captures stderr from the CLI", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "", stderr: "vault not configured", exitCode: 1 }),
     )
 
@@ -97,7 +90,7 @@ describe("runObsidian", () => {
   })
 
   it("preserves original non-zero exitCode", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ exitCode: 2, success: false }),
     )
 
@@ -106,7 +99,7 @@ describe("runObsidian", () => {
   })
 
   it("returns exitCode 1 on spawn failure", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockImplementation(() => {
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockImplementation(() => {
       throw new Error("spawn failed")
     })
 
@@ -125,26 +118,23 @@ describe("createVaultNote", () => {
   })
 
   it("preserves newlines in content and calls runObsidian create with silent", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout: "ok" }))
 
     const result = createVaultNote("path/to/note", "line1\nline2\nline3", "MyVault")
     expect(result).toEqual({ success: true, exitCode: 0, stdout: "ok", stderr: "" })
-    expect(spawnSyncSpy).toHaveBeenCalledWith(
-      [
-        "obsidian",
-        "vault=MyVault",
-        "create",
-        "path=path/to/note",
-        "content=line1\nline2\nline3",
-        "overwrite",
-        "silent",
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    )
+    expect(spawnSyncSpy).toHaveBeenCalledWith([
+      "obsidian",
+      "vault=MyVault",
+      "create",
+      "path=path/to/note",
+      "content=line1\nline2\nline3",
+      "overwrite",
+      "silent",
+    ])
   })
 
   it("returns success false on failure", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "Error: vault not found", exitCode: 0 }),
     )
 
@@ -168,7 +158,7 @@ describe("getVaultPath", () => {
   })
 
   it("returns path on success", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "/path/to/vault\n" }),
     )
 
@@ -176,19 +166,16 @@ describe("getVaultPath", () => {
   })
 
   it("includes vault parameter when provided", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "/path/to/vault" }),
     )
 
     getVaultPath("MyVault")
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "vault", "info=path"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    })
+    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "vault", "info=path"])
   })
 
   it("returns null on non-zero exit code", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stderr: "error", exitCode: 1, success: false }),
     )
 
@@ -196,13 +183,13 @@ describe("getVaultPath", () => {
   })
 
   it("returns null on empty stdout", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({}))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({}))
 
     expect(getVaultPath()).toBeNull()
   })
 
   it("returns null when spawn throws", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockImplementation(() => {
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockImplementation(() => {
       throw new Error("not found")
     })
 
@@ -220,7 +207,7 @@ describe("summarizeWithClaude", () => {
   })
 
   function mockSpawn(output: string, exitCode: number) {
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
+    spawnSpy = spyOn(spawn, "runCommand").mockReturnValue({
       stdout: new ReadableStream({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(output))
@@ -233,8 +220,9 @@ describe("summarizeWithClaude", () => {
         },
       }),
       exited: Promise.resolve(exitCode),
+      kill: () => {},
       pid: 1234,
-    } as SpawnResult)
+    } as SpawnHandle)
   }
 
   it("parses successful 2-line output", async () => {
@@ -243,6 +231,7 @@ describe("summarizeWithClaude", () => {
     const result = await summarizeWithClaude("plan content", "system prompt")
     expect(result.summary).toBe("Summary of the plan")
     expect(result.tags).toBe("tag1,tag2")
+    expect(spawnSpy.mock.calls.length).toBeGreaterThan(0)
   })
 
   it("falls back on non-zero exit code", async () => {
@@ -289,7 +278,7 @@ describe("summarizeWithClaude", () => {
   })
 
   it("falls back when spawn throws", async () => {
-    spawnSpy = spyOn(Bun, "spawn").mockImplementation(() => {
+    spawnSpy = spyOn(spawn, "runCommand").mockImplementation(() => {
       throw new Error("command not found")
     })
 
@@ -319,13 +308,13 @@ describe("Haiku timeouts", () => {
     delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
     delays = []
     // A process that never exits: only the timeout can settle the race
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
+    spawnSpy = spyOn(spawn, "runCommand").mockReturnValue({
       stdout: new ReadableStream({ start() {} }),
       stderr: new ReadableStream({ start() {} }),
       exited: new Promise<number>(() => {}),
       kill: () => {},
       pid: 1234,
-    } as unknown as SpawnResult)
+    } as unknown as SpawnHandle)
     // Record each timer's delay and fire it immediately
     timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
       handler: () => void,
@@ -364,10 +353,10 @@ describe("appendToJournal", () => {
 
   beforeEach(() => {
     calls = []
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[], opts?: unknown) => {
-      calls.push({ cmd: [...cmd], opts })
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
+      calls.push({ cmd: [...cmd] })
       return spawnSyncResult({})
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
   })
 
   afterEach(() => {
@@ -383,15 +372,15 @@ describe("appendToJournal", () => {
 
   it("creates then retries append on first failure", () => {
     let callCount = 0
-    spawnSyncSpy.mockImplementation(((cmd: string[], opts?: unknown) => {
-      calls.push({ cmd: [...cmd], opts })
+    spawnSyncSpy.mockImplementation(((cmd: string[]) => {
+      calls.push({ cmd: [...cmd] })
       callCount++
       // First call (append) fails, rest succeed
       return spawnSyncResult({
         exitCode: callCount === 1 ? 1 : 0,
         success: callCount !== 1,
       })
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
 
     appendToJournal("content", "Journal/2026/03/29.md")
     // Three calls: append (fail), create, append (retry)
@@ -403,8 +392,8 @@ describe("appendToJournal", () => {
 
   it("creates file when CLI append reports error in stdout with exitCode 0", () => {
     let callCount = 0
-    spawnSyncSpy.mockImplementation(((cmd: string[], opts?: unknown) => {
-      calls.push({ cmd: [...cmd], opts })
+    spawnSyncSpy.mockImplementation(((cmd: string[]) => {
+      calls.push({ cmd: [...cmd] })
       callCount++
       // First call: append returns exitCode 0 but Error: in stdout (real CLI behavior)
       if (callCount === 1) {
@@ -414,7 +403,7 @@ describe("appendToJournal", () => {
         })
       }
       return spawnSyncResult({})
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
 
     appendToJournal("content", "Journal/2026/04-April/01-Wednesday")
     expect(calls.length).toBe(3)
@@ -425,14 +414,14 @@ describe("appendToJournal", () => {
 
   it("create call uses .md path", () => {
     let callCount = 0
-    spawnSyncSpy.mockImplementation(((cmd: string[], opts?: unknown) => {
-      calls.push({ cmd: [...cmd], opts })
+    spawnSyncSpy.mockImplementation(((cmd: string[]) => {
+      calls.push({ cmd: [...cmd] })
       callCount++
       return spawnSyncResult({
         exitCode: callCount === 1 ? 1 : 0,
         success: callCount !== 1,
       })
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
 
     appendToJournal("content", "Journal/2026/04-April/04-Saturday")
     const createCall = calls[1]
@@ -471,21 +460,21 @@ describe("mergeTagsOnDailyNote", () => {
   })
 
   it("returns early on empty journalPath", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({}))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({}))
 
     mergeTagsOnDailyNote("tag1", "", "vault")
     expect(spawnSyncSpy).not.toHaveBeenCalled()
   })
 
   it("calls property:read then property:set", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
       // property:read returns existing tags
       if (cmd.includes("property:read")) {
         return spawnSyncResult({ stdout: "existing-tag\n" })
       }
       return spawnSyncResult({})
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
 
     mergeTagsOnDailyNote("new-tag", "Journal/2026/03/29", "vault")
 
@@ -498,7 +487,7 @@ describe("mergeTagsOnDailyNote", () => {
   })
 
   it("appends .md extension to journal path", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({}))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({}))
 
     mergeTagsOnDailyNote("tag", "Journal/path", "vault")
     const readCall = spawnSyncSpy.mock.calls[0][0] as string[]
@@ -515,7 +504,7 @@ describe("readVaultNote", () => {
   })
 
   it("returns content on success", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "---\nkey: value\n---" }),
     )
 
@@ -529,7 +518,7 @@ describe("readVaultNote", () => {
   })
 
   it("returns null on CLI failure", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "Error: not found", exitCode: 1 }),
     )
 
@@ -537,13 +526,15 @@ describe("readVaultNote", () => {
   })
 
   it("returns null on empty stdout", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout: "" }))
 
     expect(readVaultNote("empty/file")).toBeNull()
   })
 
   it("appends .md extension", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "content" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
+      spawnSyncResult({ stdout: "content" }),
+    )
 
     readVaultNote("Plans/001/state")
     const cmd = spawnSyncSpy.mock.calls[0][0] as string[]
@@ -559,7 +550,7 @@ describe("readVaultProperty", () => {
   })
 
   it("returns property value on success", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "my-session-id" }),
     )
 
@@ -573,7 +564,7 @@ describe("readVaultProperty", () => {
   })
 
   it("returns null on failure", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "Error: no such property", exitCode: 1 }),
     )
 
@@ -581,7 +572,7 @@ describe("readVaultProperty", () => {
   })
 
   it("returns null on empty stdout", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout: "" }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout: "" }))
 
     expect(readVaultProperty("Plans/001/state", "empty")).toBeNull()
   })
@@ -595,7 +586,7 @@ describe("setVaultProperty", () => {
   })
 
   it("passes correct CLI args and returns true on success", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({}))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({}))
 
     const result = setVaultProperty("Plans/001/state", "session_id", "abc-123", "text", "vault")
     expect(result).toBe(true)
@@ -610,7 +601,7 @@ describe("setVaultProperty", () => {
   })
 
   it("returns false on failure", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: "Error: file not found", exitCode: 1 }),
     )
 

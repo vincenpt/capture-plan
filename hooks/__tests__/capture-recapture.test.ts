@@ -6,14 +6,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { buildSkillState, buildSuperpowersState } from "../capture-done.ts"
+import * as spawn from "../lib/spawn.ts"
 import type { Config } from "../shared.ts"
 import type { SkillInvocation, SuperpowersWrite, TranscriptEntry } from "../transcript.ts"
 
 type SpawnResult = {
   exitCode: number
   success: boolean
-  stdout: Buffer
-  stderr: Buffer
+  stdout: string
+  stderr: string
 }
 
 const config: Config = {
@@ -25,28 +26,28 @@ const config: Config = {
   bases: { enabled: false, path: "Claude/Bases" },
 }
 
-/** Catch-all Bun.spawnSync spy: records every call, serves a canned sibling dir to
+/** Catch-all runCommandSync spy: records every call, serves a canned sibling dir to
  *  `folders` (so nextCounter sees an existing 007), succeeds silently on everything else. */
 function installRecorder(opts: { siblingDir?: string } = {}): {
   restore: () => void
   calls: string[][]
 } {
   const calls: string[][] = []
-  const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
     const result: SpawnResult = {
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(""),
-      stderr: Buffer.from(""),
+      stdout: "",
+      stderr: "",
     }
     if (cmd.includes("folders")) {
       const folderArg = cmd.find((c) => c.startsWith("folder=")) ?? ""
       const folderPath = folderArg.slice("folder=".length)
-      result.stdout = Buffer.from(opts.siblingDir ? `${folderPath}/${opts.siblingDir}` : "")
+      result.stdout = opts.siblingDir ? `${folderPath}/${opts.siblingDir}` : ""
     }
     return result
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
   return { restore: () => spy.mockRestore(), calls }
 }
 

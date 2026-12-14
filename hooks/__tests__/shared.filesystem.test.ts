@@ -2,24 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import type { SyncResult } from "../lib/spawn.ts"
+import * as spawn from "../lib/spawn.ts"
 import * as shared from "../shared.ts"
 
-// ---- Type-safe mock helper for Bun.spawnSync ----
-
-type SpawnSyncResult = ReturnType<typeof Bun.spawnSync>
+// ---- Type-safe mock helper for the cross-runtime spawn seam ----
 
 function spawnSyncResult(overrides: {
   stdout?: string
   stderr?: string
   exitCode?: number
   success?: boolean
-}): SpawnSyncResult {
+}): SyncResult {
   return {
-    stdout: Buffer.from(overrides.stdout ?? ""),
-    stderr: Buffer.from(overrides.stderr ?? ""),
+    stdout: overrides.stdout ?? "",
+    stderr: overrides.stderr ?? "",
     exitCode: overrides.exitCode ?? 0,
     success: overrides.success ?? true,
-  } as SpawnSyncResult
+  }
 }
 
 // ---- hooks.json structural validation ----
@@ -77,7 +77,7 @@ describe("nextCounter", () => {
   /** Mock Obsidian `folders` output — it emits a recursive tree of paths prefixed with the queried folder. */
   function mockFolders(childNames: string[]): void {
     const stdout = childNames.map((name) => `${DATE_DIR}/${name}`).join("\n")
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(spawnSyncResult({ stdout }))
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(spawnSyncResult({ stdout }))
   }
 
   afterEach(() => {
@@ -85,7 +85,7 @@ describe("nextCounter", () => {
   })
 
   it("returns 1 when the folder is missing (CLI error)", () => {
-    spawnSyncSpy = spyOn(Bun, "spawnSync").mockReturnValue(
+    spawnSyncSpy = spyOn(spawn, "runCommandSync").mockReturnValue(
       spawnSyncResult({ stdout: 'Error: Folder "…" not found.' }),
     )
     expect(shared.nextCounter(DATE_DIR)).toBe(1)
@@ -114,10 +114,12 @@ describe("nextCounter", () => {
   it("passes the vault argument through to the CLI", () => {
     mockFolders([])
     shared.nextCounter(DATE_DIR, "MyVault")
-    expect(spawnSyncSpy).toHaveBeenCalledWith(
-      ["obsidian", "vault=MyVault", "folders", `folder=${DATE_DIR}`],
-      { stdout: "pipe", stderr: "pipe" },
-    )
+    expect(spawnSyncSpy).toHaveBeenCalledWith([
+      "obsidian",
+      "vault=MyVault",
+      "folders",
+      `folder=${DATE_DIR}`,
+    ])
   })
 })
 
@@ -390,10 +392,10 @@ describe("parseStateFromFrontmatter with unquoted values", () => {
 describe("deleteVaultState", () => {
   it("calls obsidian delete with correct path", () => {
     const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
+      return { exitCode: 0, success: true, stdout: "", stderr: "" }
+    }) as typeof spawn.runCommandSync)
 
     shared.deleteVaultState("Claude/Plans/2026/03-29/001-test", "MyVault")
     spy.mockRestore()
@@ -406,14 +408,14 @@ describe("deleteVaultState", () => {
   })
 
   it("does not throw on missing file", () => {
-    const spy = spyOn(Bun, "spawnSync").mockImplementation((() => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation((() => {
       return {
         exitCode: 0,
         success: true,
-        stdout: Buffer.from("Error: not found"),
-        stderr: Buffer.from(""),
+        stdout: "Error: not found",
+        stderr: "",
       }
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
 
     expect(() => {
       shared.deleteVaultState("nonexistent/path")
@@ -460,10 +462,10 @@ describe("appendRevisionToCallout", () => {
 >   #tag2`
 
     const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
+      return { exitCode: 0, success: true, stdout: "", stderr: "" }
+    }) as typeof spawn.runCommandSync)
 
     const result = await shared.appendRevisionToCallout(
       "My Plan",
@@ -526,10 +528,10 @@ describe("appendRevisionToCallout", () => {
 >   Second entry.`
 
     const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
+      return { exitCode: 0, success: true, stdout: "", stderr: "" }
+    }) as typeof spawn.runCommandSync)
 
     const result = await shared.appendRevisionToCallout(
       "My Plan",
@@ -562,10 +564,10 @@ describe("appendRevisionToCallout", () => {
 >   New entry.`
 
     const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
-      return { exitCode: 0, success: true, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    }) as typeof Bun.spawnSync)
+      return { exitCode: 0, success: true, stdout: "", stderr: "" }
+    }) as typeof spawn.runCommandSync)
 
     const result = await shared.appendRevisionToCallout(
       "My Plan",
@@ -600,10 +602,10 @@ describe("appendOrCreateCallout with session marker", () => {
     restore: () => void
   } {
     const calls: string[][] = []
-    const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+    const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
       calls.push([...cmd])
       return spawnSyncResult({ stdout: stdoutFor(cmd) })
-    }) as typeof Bun.spawnSync)
+    }) as typeof spawn.runCommandSync)
     return { calls, restore: () => spy.mockRestore() }
   }
 

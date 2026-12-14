@@ -5,6 +5,7 @@ import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
 import { SESSION_SYSTEM_PROMPT } from "./prompts.ts"
+import { runCommand, runCommandSync } from "./spawn.ts"
 import { debugLog, filterNoiseTags } from "./text.ts"
 import {
   type BasesConfig,
@@ -337,7 +338,7 @@ async function runHaiku(
   timeoutMs: number = SUMMARIZE_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
-    const proc = Bun.spawn(
+    const proc = runCommand(
       [
         "claude",
         "-p",
@@ -352,7 +353,7 @@ async function runHaiku(
         systemPrompt,
         "Summarise and tag this content:",
       ],
-      { stdin: new Blob([content]), stdout: "pipe", stderr: "pipe" },
+      { input: content },
     )
     const timeout = new Promise<never>((_, reject) => {
       setTimeout(() => {
@@ -566,12 +567,9 @@ export function parseCcVersion(raw: string): string | undefined {
 /** Detect the installed Claude Code version by running `claude --version`. */
 export function detectCcVersion(): string | undefined {
   try {
-    const result = Bun.spawnSync(["claude", "--version"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    })
+    const result = runCommandSync(["claude", "--version"])
     if (result.exitCode !== 0) return undefined
-    return parseCcVersion(result.stdout.toString())
+    return parseCcVersion(result.stdout)
   } catch {
     return undefined
   }

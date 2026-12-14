@@ -10,6 +10,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import * as spawn from "../lib/spawn.ts"
 import { collectSessionEntriesForDay, rewriteJournal } from "../rewrite-journal.ts"
 import { type Config, getJournalPathForDate } from "../shared.ts"
 
@@ -40,24 +41,24 @@ const J = getJournalPathForDate(makeConfig(), new Date(`${DAY}T12:00:00`))
 const J_PREV = getJournalPathForDate(makeConfig(), new Date("2026-11-18T12:00:00"))
 
 /**
- * Mock Bun.spawnSync as the Obsidian CLI over the temp vault (same approach as
+ * Mock runCommandSync as the Obsidian CLI over the temp vault (same approach as
  * session-doc.test.ts `mockObsidianCli`), plus `append` (fails when the file is
  * missing, unescapes wikilink pipes like the real CLI) and `property:*`
  * (recorded; reads report "no such property").
  */
 function mockObsidianCli(): ReturnType<typeof spyOn> {
-  return spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  return spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     const ok = (stdout = "") => ({
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(stdout),
-      stderr: Buffer.from(""),
+      stdout,
+      stderr: "",
     })
     const err = (msg = "Error: not found") => ({
       exitCode: 1,
       success: false,
-      stdout: Buffer.from(msg),
-      stderr: Buffer.from(""),
+      stdout: msg,
+      stderr: "",
     })
     const args = cmd.filter((a) => a !== "obsidian" && !a.startsWith("vault="))
     calls.push(args)
@@ -100,7 +101,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
     }
     if (command === "property:read") return err()
     return ok()
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
 }
 
 beforeEach(() => {

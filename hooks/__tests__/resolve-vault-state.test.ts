@@ -1,12 +1,13 @@
 import { describe, expect, it, spyOn } from "bun:test"
+import * as spawn from "../lib/spawn.ts"
 import type { Config, ContextHint, SessionState } from "../shared.ts"
 import * as shared from "../shared.ts"
 
 type SpawnResult = {
   exitCode: number
   success: boolean
-  stdout: Buffer
-  stderr: Buffer
+  stdout: string
+  stderr: string
 }
 
 const TIMESTAMP = new Date().toISOString()
@@ -42,24 +43,24 @@ function installSpawnSpy(opts: { readBody?: string | null; foldersBody?: string 
   calls: string[][]
 } {
   const calls: string[][] = []
-  const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
     const verb = cmd.find((c) => c === "read" || c === "folders" || c === "list")
     const result: SpawnResult = {
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(""),
-      stderr: Buffer.from(""),
+      stdout: "",
+      stderr: "",
     }
     if (verb === "read" && opts.readBody != null) {
-      result.stdout = Buffer.from(opts.readBody)
+      result.stdout = opts.readBody
     } else if (verb === "read" && opts.readBody === null) {
-      result.stdout = Buffer.from("Error: not found")
+      result.stdout = "Error: not found"
     } else if (verb === "folders") {
-      result.stdout = Buffer.from(opts.foldersBody ?? "")
+      result.stdout = opts.foldersBody ?? ""
     }
     return result
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
   return { restore: () => spy.mockRestore(), calls }
 }
 
@@ -75,7 +76,7 @@ function installPathAwareSpy(opts: {
   skillsStateBody?: string | null
 }): { restore: () => void; calls: string[][] } {
   const calls: string[][] = []
-  const spy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
     const verb = cmd.find((c) => c === "read" || c === "folders" || c === "delete")
     // folders verb uses `folder=<path>`, read/delete use `path=<path>`
@@ -85,24 +86,24 @@ function installPathAwareSpy(opts: {
     const result: SpawnResult = {
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(""),
-      stderr: Buffer.from(""),
+      stdout: "",
+      stderr: "",
     }
     if (verb === "folders") {
       // listVaultFolders expects lines like `<folderPath>/<dirName>` — construct full path
       const folderPath = folderArg.slice("folder=".length)
       const dirName = isSkills ? opts.skillsFolders : opts.planFolders
-      result.stdout = Buffer.from(dirName ? `${folderPath}/${dirName}` : "")
+      result.stdout = dirName ? `${folderPath}/${dirName}` : ""
     } else if (verb === "read") {
       const body = isSkills ? opts.skillsStateBody : opts.planStateBody
       if (body === null) {
-        result.stdout = Buffer.from("Error: not found")
+        result.stdout = "Error: not found"
       } else if (body !== undefined) {
-        result.stdout = Buffer.from(body)
+        result.stdout = body
       }
     }
     return result
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
   return { restore: () => spy.mockRestore(), calls }
 }
 

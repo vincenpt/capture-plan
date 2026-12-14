@@ -17,6 +17,7 @@ import {
   type SessionJournalFields,
   upsertSessionDoc,
 } from "../lib/session-doc.ts"
+import * as spawn from "../lib/spawn.ts"
 import type { SessionConfig } from "../lib/types.ts"
 
 let tempDir: string
@@ -29,22 +30,22 @@ function defaultSession(overrides?: Partial<SessionConfig>): SessionConfig {
 }
 
 /**
- * Mock Bun.spawnSync to simulate the Obsidian CLI using a real temp filesystem.
+ * Mock runCommandSync to simulate the Obsidian CLI using a real temp filesystem.
  * Handles: vault info=path, read, create, move, delete, file (exists check).
  */
 function mockObsidianCli(): ReturnType<typeof spyOn> {
-  return spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  return spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     const ok = (stdout = "") => ({
       exitCode: 0,
       success: true,
-      stdout: Buffer.from(stdout),
-      stderr: Buffer.from(""),
+      stdout,
+      stderr: "",
     })
     const err = (msg = "not found") => ({
       exitCode: 1,
       success: false,
-      stdout: Buffer.from(msg),
-      stderr: Buffer.from(""),
+      stdout: msg,
+      stderr: "",
     })
 
     const findArg = (prefix: string) =>
@@ -119,7 +120,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
     }
 
     return ok()
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
 }
 
 beforeEach(() => {

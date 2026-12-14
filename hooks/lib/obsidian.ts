@@ -10,6 +10,7 @@ import {
 } from "./journal-session.ts"
 import { PLAN_DIR_PATTERN } from "./path-style.ts"
 import { appendRevisionToCallout } from "./session-state.ts"
+import { runCommand, runCommandSync } from "./spawn.ts"
 import { ensureMdExt, escapeForObsidianAppend, formatJournalCallout, mergeTags } from "./text.ts"
 import type { Config } from "./types.ts"
 
@@ -20,9 +21,9 @@ export function runObsidian(
 ): { stdout: string; stderr: string; exitCode: number } {
   try {
     const cmd = vault ? ["obsidian", `vault=${vault}`, ...args] : ["obsidian", ...args]
-    const result = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" })
-    const stdout = result.stdout.toString().trim()
-    const stderr = result.stderr.toString().trim()
+    const result = runCommandSync(cmd)
+    const stdout = result.stdout.trim()
+    const stderr = result.stderr.trim()
     // Obsidian CLI returns exitCode 0 even on errors — detect via stdout
     const exitCode = result.exitCode !== 0 || stdout.startsWith("Error:") ? 1 : 0
     return { stdout, stderr, exitCode }
@@ -45,7 +46,7 @@ export async function runObsidianAsync(
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
     const cmd = vault ? ["obsidian", `vault=${vault}`, ...args] : ["obsidian", ...args]
-    const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+    const proc = runCommand(cmd)
     let timer: ReturnType<typeof setTimeout> | undefined
     const watchdog = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => {
@@ -81,7 +82,7 @@ export function createVaultNote(
   content: string,
   vault?: string,
 ): { success: boolean; exitCode: number; stdout: string; stderr: string } {
-  // Note: Bun.spawnSync passes args directly (no shell), so real newlines work.
+  // Note: runCommandSync passes args directly (no shell), so real newlines work.
   // Escaping to literal \n causes Obsidian CLI to crash (exit 255) on Windows.
   const result = runObsidian(
     ["create", `path=${path}`, `content=${content}`, "overwrite", "silent"],
@@ -101,8 +102,8 @@ export function getVaultPath(vault?: string): string | null {
     const args = vault
       ? ["obsidian", `vault=${vault}`, "vault", "info=path"]
       : ["obsidian", "vault", "info=path"]
-    const result = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
-    const path = result.stdout.toString().trim()
+    const result = runCommandSync(args)
+    const path = result.stdout.trim()
     return path && result.exitCode === 0 ? path : null
   } catch {
     return null

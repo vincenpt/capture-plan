@@ -1,6 +1,6 @@
 // session-journal-entry.test.ts — Stop-hook orchestrator for the per-session journal timeline entry
 //
-// Runs writeSessionJournalEntry against a fake vault: Bun.spawnSync is mocked to emulate the
+// Runs writeSessionJournalEntry against a fake vault: runCommandSync is mocked to emulate the
 // Obsidian CLI (read/create/append/property:read/property:set) over a temp directory, and
 // CAPTURE_PLAN_MOCK_SUMMARIZE=1 stands in for Haiku.
 
@@ -16,24 +16,24 @@ import {
   type WriteSessionJournalEntryOpts,
   writeSessionJournalEntry,
 } from "../lib/session-journal-entry.ts"
+import type { SyncResult } from "../lib/spawn.ts"
+import * as spawn from "../lib/spawn.ts"
 import { formatJournalRevision } from "../lib/text.ts"
 import type { Config, SessionConfig } from "../lib/types.ts"
 
-type SpawnSyncResult = ReturnType<typeof Bun.spawnSync>
-
-/** Type-safe Bun.spawnSync result (same shape as the helper in shared.external.test.ts). */
+/** Type-safe runCommandSync result (same shape as the helper in shared.external.test.ts). */
 function spawnSyncResult(overrides: {
   stdout?: string
   stderr?: string
   exitCode?: number
   success?: boolean
-}): SpawnSyncResult {
+}): SyncResult {
   return {
-    stdout: Buffer.from(overrides.stdout ?? ""),
-    stderr: Buffer.from(overrides.stderr ?? ""),
+    stdout: overrides.stdout ?? "",
+    stderr: overrides.stderr ?? "",
     exitCode: overrides.exitCode ?? 0,
     success: overrides.success ?? true,
-  } as SpawnSyncResult
+  }
 }
 
 // Thursday 19 Nov 2026, 10:00 local; first prompt at 9:14 local the same day.
@@ -68,7 +68,7 @@ function newSessionId(): string {
 function installFakeVault(): void {
   calls = []
   props = new Map()
-  spawnSpy = spyOn(Bun, "spawnSync").mockImplementation(((cmd: string[]) => {
+  spawnSpy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
     const arg = (prefix: string) =>
       cmd.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? undefined
@@ -115,7 +115,7 @@ function installFakeVault(): void {
       return spawnSyncResult({})
     }
     return spawnSyncResult({})
-  }) as typeof Bun.spawnSync)
+  }) as typeof spawn.runCommandSync)
 }
 
 function makeConfig(session: Partial<SessionConfig> = {}): Config {
