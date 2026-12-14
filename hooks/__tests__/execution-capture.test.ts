@@ -225,4 +225,25 @@ describe("writeExecutionCapture", () => {
     expect(summaryContent).toContain("harness: opencode")
     expect(summaryContent).toContain('oc_version: "0.1.0"')
   })
+
+  it("omits the plan wikilink from the summary note for opencode source", async () => {
+    const { restore, calls } = installRecorder()
+    const result = await writeExecutionCapture(
+      makeInput({
+        state: makeState({
+          source: "opencode",
+          harness: "opencode",
+          cc_version: undefined,
+          oc_version: "0.1.0",
+        }),
+      }),
+    )
+    restore()
+
+    expect(result).not.toBeNull()
+    const summaryContent = contentOf(createCallsFor(calls, "/summary")[0])
+    expect(summaryContent).toContain("harness: opencode")
+    expect(summaryContent).toContain('oc_version: "0.1.0"')
+    expect(summaryContent).not.toContain('plan: "')
+  })
 })

@@ -473,14 +473,29 @@ describe("formatToolsLogContent", () => {
     expect(result?.markdown).toContain("# Tool Log: My Plan")
   })
 
-  it("includes cc_version when provided", () => {
+  it("includes claude provenance (harness + cc_version) when ccVersion provided", () => {
     const result = formatToolsLogContent({
       ...baseLogOpts,
       planLog: makeTurnLog(),
       execLog: null,
       ccVersion: "1.0.30",
     })
+    expect(result?.markdown).toContain("harness: claude")
     expect(result?.markdown).toContain('cc_version: "1.0.30"')
+    expect(result?.markdown).not.toContain("oc_version")
+  })
+
+  it("includes opencode provenance (harness + oc_version) when harness is opencode", () => {
+    const result = formatToolsLogContent({
+      ...baseLogOpts,
+      planLog: makeTurnLog(),
+      execLog: null,
+      harness: "opencode",
+      ocVersion: "0.1.0",
+    })
+    expect(result?.markdown).toContain("harness: opencode")
+    expect(result?.markdown).toContain('oc_version: "0.1.0"')
+    expect(result?.markdown).not.toContain("cc_version")
   })
 
   it("includes model when provided", () => {

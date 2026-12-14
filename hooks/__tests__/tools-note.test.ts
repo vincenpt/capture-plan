@@ -134,22 +134,39 @@ describe("formatToolsNoteContent", () => {
     expect(content).toContain("context_window: 1000000")
   })
 
-  it("includes cc_version in frontmatter when provided", () => {
+  it("includes claude provenance (harness + cc_version) when ccVersion provided", () => {
     const content = formatToolsNoteContent({
       ...baseOpts,
       planStats,
       execStats: null,
       ccVersion: "v2.1.89",
     })
+    expect(content).toContain("harness: claude")
     expect(content).toContain('cc_version: "v2.1.89"')
+    expect(content).not.toContain("oc_version")
   })
 
-  it("omits cc_version when not provided", () => {
+  it("includes opencode provenance (harness + oc_version) when harness is opencode", () => {
+    const content = formatToolsNoteContent({
+      ...baseOpts,
+      planStats,
+      execStats: null,
+      harness: "opencode",
+      ocVersion: "0.1.0",
+    })
+    expect(content).toContain("harness: opencode")
+    expect(content).toContain('oc_version: "0.1.0"')
+    expect(content).not.toContain("cc_version")
+  })
+
+  it("emits harness claude without a version when none provided", () => {
     const content = formatToolsNoteContent({
       ...baseOpts,
       planStats,
       execStats: null,
     })
+    expect(content).toContain("harness: claude")
     expect(content).not.toContain("cc_version")
+    expect(content).not.toContain("oc_version")
   })
 })

@@ -9,11 +9,11 @@ import type {
 } from "../transcript.ts"
 import { resolveContextCap } from "./config.ts"
 import { durationSeconds, formatDuration } from "./dates.ts"
+import { formatProvenanceYaml, type HarnessName } from "./harness.ts"
 import {
   computeContextPct,
   escapeTableCell,
   extractTitle,
-  formatCcVersionYaml,
   formatNumber,
   isCodeLike,
   langFromPath,
@@ -134,6 +134,8 @@ export function formatToolsNoteContent(opts: {
   project?: string
   contextCap?: number
   ccVersion?: string
+  harness?: HarnessName
+  ocVersion?: string
 }): string | null {
   const { planStats, execStats, planTitle, planDir, journalPath, datetime, project, contextCap } =
     opts
@@ -180,13 +182,15 @@ export function formatToolsNoteContent(opts: {
 
   const body = sections.join("\n")
 
-  const ccVersionYaml = formatCcVersionYaml(opts.ccVersion)
+  const harness = opts.harness ?? "claude"
+  const version = harness === "opencode" ? opts.ocVersion : opts.ccVersion
+  const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
 
   return `---
 type: tools-stats
 date: ${datetime.slice(0, 10)}
 created: "[[${journalPath}|${datetime}]]"
-plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"${project ? `\nproject: ${project}` : ""}${ccVersionYaml}
+plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"${project ? `\nproject: ${project}` : ""}${provenanceYaml}
 ${statsYaml}
 ---
 # Session Tools: ${planTitle}
@@ -447,6 +451,8 @@ export function formatToolsLogContent(opts: {
   contextCap?: number
   ccVersion?: string
   model?: string
+  harness?: HarnessName
+  ocVersion?: string
 }): ToolsLogResult | null {
   const { planLog, execLog, planTitle, planDir, journalPath, datetime, project } = opts
   if (!planLog && !execLog) return null
@@ -468,7 +474,10 @@ export function formatToolsLogContent(opts: {
   fmLines.push(`created: "[[${journalPath}|${datetime}]]"`)
   fmLines.push(`plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`)
   if (project) fmLines.push(`project: ${project}`)
-  if (opts.ccVersion) fmLines.push(`cc_version: "${opts.ccVersion}"`)
+  const harness = opts.harness ?? "claude"
+  const version = harness === "opencode" ? opts.ocVersion : opts.ccVersion
+  const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
+  fmLines.push(...provenanceYaml.trim().split("\n"))
   if (opts.model) fmLines.push(`model: ${normalizeModelId(opts.model)}`)
   if (opts.contextCap) fmLines.push(`context_window: ${opts.contextCap}`)
   fmLines.push(`total_tool_calls: ${totalCalls}`)

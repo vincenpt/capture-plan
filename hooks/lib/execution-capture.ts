@@ -184,13 +184,16 @@ export async function writeExecutionCapture(
   const harness = state.harness ?? "claude"
   const version = harness === "opencode" ? state.oc_version : state.cc_version
   const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
-  const ccVersion = version
+
+  const planLink =
+    state.source === "opencode"
+      ? ""
+      : `\nplan: "[[${state.plan_dir}/${state.source === "skill" ? "activity" : "plan"}|${state.plan_title.replace(/"/g, '\\"')}]]"`
 
   const noteContent = `---
 type: summary
 date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}
-plan: "[[${state.plan_dir}/${state.source === "skill" ? "activity" : "plan"}|${state.plan_title.replace(/"/g, '\\"')}]]"
+created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}${planLink}
 duration: "${duration}"
 duration_s: ${durationSeconds(durationMs)}${provenanceYaml}${modelYaml}
 ---
@@ -268,7 +271,9 @@ ${contextText || "_No context captured_"}
     datetime,
     project,
     contextCap,
-    ccVersion,
+    harness,
+    ccVersion: state.cc_version,
+    ocVersion: state.oc_version,
   })
 
   let wroteTools = false
@@ -296,7 +301,9 @@ ${contextText || "_No context captured_"}
     datetime,
     project,
     contextCap,
-    ccVersion,
+    harness,
+    ccVersion: state.cc_version,
+    ocVersion: state.oc_version,
     model: transcriptStats?.model ?? planStats?.model,
   })
 
