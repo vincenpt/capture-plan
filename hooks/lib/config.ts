@@ -321,6 +321,8 @@ export async function loadConfig(cwd?: string): Promise<Config> {
     session,
     bases,
     context_cap: contextCap,
+    summarize_model:
+      (typeof merged.summarize_model === "string" && merged.summarize_model.trim()) || undefined,
     superpowers_spec_pattern: (merged.superpowers_spec_pattern as string) || undefined,
     superpowers_plan_pattern: (merged.superpowers_plan_pattern as string) || undefined,
     capture_skills: captureSkills,

@@ -57,6 +57,8 @@ export interface Config {
   session: SessionConfig
   bases: BasesConfig
   context_cap?: number
+  /** Model id (providerID/vendor/model) the OpenCode plugin uses for OpenRouter summarization. */
+  summarize_model?: string
   superpowers_spec_pattern?: string
   superpowers_plan_pattern?: string
   capture_skills?: string[]
