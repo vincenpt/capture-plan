@@ -5,11 +5,11 @@
   "scripts": {
     "test": "bun test",
     "test:watch": "bun test --watch",
-    "lint": "bunx biome lint hooks/",
-    "lint:fix": "bunx biome lint --fix hooks/",
-    "format": "bunx biome format --write hooks/",
-    "check": "bunx biome check hooks/",
-    "check:fix": "bunx biome check --fix hooks/"
+    "lint": "bunx biome lint hooks/ opencode/",
+    "lint:fix": "bunx biome lint --fix hooks/ opencode/",
+    "format": "bunx biome format --write hooks/ opencode/",
+    "check": "bunx biome check hooks/ opencode/",
+    "check:fix": "bunx biome check --fix hooks/ opencode/"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.0",

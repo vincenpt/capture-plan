@@ -2,7 +2,7 @@
 
 > **Warning:** This project is under heavy development churn. Interfaces and features are evolving rapidly and may be unstable from version to version.
 
-A Claude Code plugin that captures plans and execution summaries to an Obsidian vault.
+A Claude Code plugin that captures plans and execution summaries to an Obsidian vault. An [OpenCode support](#opencode-support) section covers the companion OpenCode server plugin.
 
 ## What it does
 
@@ -113,6 +113,44 @@ Logs accumulate across sessions. To start fresh:
 rm /tmp/capture-plan-debug.log /tmp/capture-done-debug.log
 ```
 
+## OpenCode support
+
+[OpenCode](https://opencode.ai) sessions are captured by a native server plugin that reuses the same core as the Claude Code hooks, so they land in the same vault tree, daily journal, and managed Bases. Bun is not needed for this path (the plugin runs under OpenCode's Node runtime); the Obsidian CLI still is, since every vault write goes through it.
+
+### Install
+
+Add the plugin to your project's `opencode.json`:
+
+```json
+{
+  "plugins": ["capture-plan-opencode"]
+}
+```
+
+To run from a local checkout instead, list the plugin file's path in the same array (for example a file under `.opencode/plugins/`).
+
+### What gets captured
+
+When a session goes idle, the plugin reads that session's messages and writes its execution outputs — the same note layout as the Claude Code path, with `source: opencode` (plus `harness` and `oc_version`) in the frontmatter:
+
+- `summary.md` — AI-generated summary, files changed, session duration
+- `tools-stats.md` — model, duration, token counts, context %, tool call totals
+- `tools-log.md` — chronological tool call log
+- a `done` revision in the session's daily journal callout
+
+There is **no plan capture** for OpenCode: it has no `ExitPlanMode`, so no `plan.md`, `spec.md`, or `agents/` notes are produced. Capture is idempotent — a later idle with no new messages writes nothing, while new messages re-capture in place in the same directory.
+
+### OpenCode configuration
+
+The plugin reads the same config cascade as the Claude Code hooks, so `$PROJECT/.opencode/capture-plan.toml` applies (and wins over `$PROJECT/.claude/capture-plan.toml` when both set the same key). Summarization uses OpenCode's own text-generation API with the model named by `summarize_model`:
+
+```toml
+# OpenCode only — Claude Code sessions ignore it.
+# summarize_model = "openrouter/deepseek/deepseek-v4.1-flash-1017"   # default
+```
+
+If generation fails, the summary falls back to text extracted from the session, exactly as on the Claude Code path.
+
 ## Configuration
 
 The plugin ships with a default config. Override settings at any of these locations (highest priority wins):
@@ -153,6 +191,10 @@ date_scheme = "calendar"   # calendar | compact | monthly | flat
 # Only skill-only sessions matching this list are captured.
 # Skills during plan-mode/superpowers sessions are always captured.
 # capture_skills = ["simplify"]
+
+# OpenCode summarization model, as `provider/model`. Used only by the OpenCode capture
+# plugin; Claude Code sessions ignore it.
+# summarize_model = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 
 # Session document capture (toggle via /session skill)
 # Creates session documents that cross-link to plans/summaries/tools.
