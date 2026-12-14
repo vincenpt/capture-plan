@@ -1,0 +1,12 @@
+{
+  "name": "capture-plan-opencode",
+  "version": "0.7.1",
+  "description": "OpenCode server plugin that captures OpenCode sessions into the capture-plan Obsidian vault",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
