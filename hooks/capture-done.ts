@@ -879,10 +879,10 @@ async function main(): Promise<void> {
       sessionId,
     )
     const modelYaml = formatModelYaml(transcriptStats, contextCap)
-    const h = getHarnessInfo()
-    const version = h.version ?? state.cc_version ?? mainHint?.cc_version
-    const provenanceYaml = formatProvenanceYaml({ ...h, ...(version ? { version } : {}) })
-    const ccVersion = h.harness === "claude" ? version : undefined
+    const harness = state.harness ?? "claude"
+    const version = state.cc_version ?? mainHint?.cc_version
+    const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
+    const ccVersion = version
 
     const noteContent = `---
 type: summary
