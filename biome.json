@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["hooks/**/*.ts"]
+    "includes": ["hooks/**/*.ts", "opencode/**/*.ts"]
   },
   "linter": {
     "enabled": true,
