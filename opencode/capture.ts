@@ -291,7 +291,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
 
   await writeVaultState(state, config.vault)
 
-  await writeExecutionCapture({
+  const result = await writeExecutionCapture({
     sessionId: ev.sessionID,
     state,
     config,
@@ -316,6 +316,12 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     stopTimestamp: new Date().toISOString(),
     turnCount: cap.toolLog.turns.length,
   })
+  if (result === null) {
+    // Summary write failed: the shared writer keeps `state.md` as the durable retry
+    // marker. Do NOT persist the idempotency record, so a later idle with the same
+    // message count retries the summary instead of short-circuiting and losing it.
+    return
+  }
 
   await ctx.storage.set(storageKey, {
     messageCount: messages.length,

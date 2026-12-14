@@ -274,6 +274,7 @@ ${contextText || "_No context captured_"}
     harness,
     ccVersion: state.cc_version,
     ocVersion: state.oc_version,
+    source: state.source,
   })
 
   let wroteTools = false
@@ -305,6 +306,7 @@ ${contextText || "_No context captured_"}
     ccVersion: state.cc_version,
     ocVersion: state.oc_version,
     model: transcriptStats?.model ?? planStats?.model,
+    source: state.source,
   })
 
   let wroteLog = false
@@ -409,7 +411,9 @@ ${contextText || "_No context captured_"}
       : {}),
     ...(state.source === "skill"
       ? { activities: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }
-      : { plans: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }),
+      : state.source === "opencode"
+        ? {}
+        : { plans: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }),
     events: pendingEvents,
   })
 

@@ -20,7 +20,7 @@ import {
   normalizeModelId,
   toSlug,
 } from "./text.ts"
-import type { AgentFileEntry, ToolsLogResult } from "./types.ts"
+import type { AgentFileEntry, SessionState, ToolsLogResult } from "./types.ts"
 
 /** Render transcript stats as YAML frontmatter lines (model, duration, tokens, etc.). */
 export function formatStatsYaml(stats: TranscriptStats, contextCap?: number): string {
@@ -136,6 +136,7 @@ export function formatToolsNoteContent(opts: {
   ccVersion?: string
   harness?: HarnessName
   ocVersion?: string
+  source?: SessionState["source"]
 }): string | null {
   const { planStats, execStats, planTitle, planDir, journalPath, datetime, project, contextCap } =
     opts
@@ -185,12 +186,15 @@ export function formatToolsNoteContent(opts: {
   const harness = opts.harness ?? "claude"
   const version = harness === "opencode" ? opts.ocVersion : opts.ccVersion
   const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
+  const planLink =
+    opts.source === "opencode"
+      ? ""
+      : `\nplan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`
 
   return `---
 type: tools-stats
 date: ${datetime.slice(0, 10)}
-created: "[[${journalPath}|${datetime}]]"
-plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"${project ? `\nproject: ${project}` : ""}${provenanceYaml}
+created: "[[${journalPath}|${datetime}]]"${planLink}${project ? `\nproject: ${project}` : ""}${provenanceYaml}
 ${statsYaml}
 ---
 # Session Tools: ${planTitle}
@@ -453,6 +457,7 @@ export function formatToolsLogContent(opts: {
   model?: string
   harness?: HarnessName
   ocVersion?: string
+  source?: SessionState["source"]
 }): ToolsLogResult | null {
   const { planLog, execLog, planTitle, planDir, journalPath, datetime, project } = opts
   if (!planLog && !execLog) return null
@@ -472,7 +477,9 @@ export function formatToolsLogContent(opts: {
   fmLines.push(`type: tools-log`)
   fmLines.push(`date: ${datetime.slice(0, 10)}`)
   fmLines.push(`created: "[[${journalPath}|${datetime}]]"`)
-  fmLines.push(`plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`)
+  if (opts.source !== "opencode") {
+    fmLines.push(`plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`)
+  }
   if (project) fmLines.push(`project: ${project}`)
   const harness = opts.harness ?? "claude"
   const version = harness === "opencode" ? opts.ocVersion : opts.ccVersion
@@ -553,7 +560,9 @@ export function formatToolsLogContent(opts: {
           afm.push(`type: agent`)
           afm.push(`date: ${datetime.slice(0, 10)}`)
           afm.push(`created: "[[${journalPath}|${datetime}]]"`)
-          afm.push(`plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`)
+          if (opts.source !== "opencode") {
+            afm.push(`plan: "[[${planDir}/plan|${planTitle.replace(/"/g, '\\"')}]]"`)
+          }
           afm.push(
             `dispatched_at: "[[${planDir}/tools-log#^turn-${turn.turnNumber}|Turn ${turn.turnNumber}]]"`,
           )
