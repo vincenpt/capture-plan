@@ -4,8 +4,9 @@
 
 import { readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
-import { DONE_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, SKILL_SYSTEM_PROMPT } from "./lib/prompts.ts"
+import { join } from "node:path"
+import { writeExecutionCapture } from "./lib/execution-capture.ts"
+import { PLAN_SYSTEM_PROMPT, SKILL_SYSTEM_PROMPT } from "./lib/prompts.ts"
 import { readStdin } from "./lib/runtime.ts"
 import { IS_DEV_MODE, isDevSessionInPluginRepo, PLUGIN_ROOT } from "./lib/types.ts"
 import {
@@ -19,11 +20,9 @@ import {
   debugLog,
   decideRecapture,
   deleteVaultState,
-  durationSeconds,
   ensureSessionRelocated,
   extractTitle,
   findTranscriptPath,
-  formatDuration,
   formatJournalRevision,
   formatModelLabel,
   formatModelYaml,
@@ -32,8 +31,6 @@ import {
   formatSessionYaml,
   formatStopText,
   formatTagsYaml,
-  formatToolsLogContent,
-  formatToolsNoteContent,
   getDateParts,
   getDayName,
   getHarnessInfo,
@@ -44,7 +41,6 @@ import {
   getVaultPath,
   isSessionJournalEnabled,
   loadConfig,
-  mergeTags,
   nextCounter,
   padCounter,
   readAndClearEvents,
@@ -78,7 +74,6 @@ import {
   parseTranscriptFromString,
   type SkillInvocation,
   type SuperpowersWrite,
-  selectDoneText,
   type TranscriptEntry,
   type TranscriptStats,
   transcriptContainsPatternInString,
@@ -829,291 +824,57 @@ async function main(): Promise<void> {
     const transcriptDurationMs = computeDurationMs(entries)
     const wallClockMs = Date.now() - new Date(state.timestamp).getTime()
     const durationMs = transcriptDurationMs > 0 ? transcriptDurationMs : wallClockMs
-    const duration = formatDuration(durationMs)
 
-    // Build richer context for Haiku summarization
-    // Put narrative first so that if Haiku fails, the fallback extracts from the narrative
-    // rather than echoing the structured metadata header
-    const MAX_HAIKU_INPUT = 8000
-    const metadata = [
-      `Plan: ${state.plan_title}`,
-      `Duration: ${duration}`,
-      `Files changed (${stats.filesChanged.length}): ${stats.filesChanged.map((f) => basename(f)).join(", ")}`,
-    ].join(" | ")
-    let haikuInput = `${metadata}\n\n${narrativeText}`
-    if (haikuInput.length > MAX_HAIKU_INPUT) {
-      // Truncate from the front of the narrative, keeping the most recent text
-      haikuInput = `${metadata}\n\n${narrativeText.slice(-(MAX_HAIKU_INPUT - metadata.length - 2))}`
-    }
-
-    // Summarize with Haiku
-    const { summary, tags: newTags } = await summarizeWithClaude(haikuInput, DONE_SYSTEM_PROMPT)
-
-    // Select the richest available text for the Summary section body
-    const doneText = selectDoneText(payloadMessage, stats, summary)
-
-    // Build the summary note
-    const { datetime, ampmTime, dateKey } = getDateParts()
-    const journalPath = getJournalPath(config)
-
-    const summaryPath = `${state.plan_dir}/summary`
-
-    const project = state.project || getProjectName(payload.cwd, config.project_name)
-    const planTags = state.tags
-      ? state.tags
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : []
-    const combinedTagsCsv = mergeTags(planTags, newTags)
-    const tagsYaml = formatTagsYaml(combinedTagsCsv)
-
-    const fileList =
-      stats.filesChanged.length > 0
-        ? stats.filesChanged.map((f) => `- \`${f}\``).join("\n")
-        : "_No file changes recorded_"
-
-    const contextCap = resolveContextCap(
-      transcriptStats?.peakTurnContext ?? 0,
-      config.context_cap,
-      sessionId,
-    )
-    const modelYaml = formatModelYaml(transcriptStats, contextCap)
-    const harness = state.harness ?? "claude"
-    const version = state.cc_version ?? mainHint?.cc_version
-    const provenanceYaml = formatProvenanceYaml({ harness, ...(version ? { version } : {}) })
-    const ccVersion = version
-
-    const noteContent = `---
-type: summary
-date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}${tagsYaml ? `\ntags:\n${tagsYaml}` : ""}
-plan: "[[${state.plan_dir}/${state.source === "skill" ? "activity" : "plan"}|${state.plan_title.replace(/"/g, '\\"')}]]"
-duration: "${duration}"
-duration_s: ${durationSeconds(durationMs)}${provenanceYaml}${modelYaml}
----
-# Done: ${state.plan_title}
-
-## Summary
-
-${doneText}
-
-## Files Changed
-
-${fileList}
-
----
-*Duration: ${duration}*
-`
-
-    const createResult = createVaultNote(summaryPath, noteContent, config.vault)
-    if (!createResult.success) {
-      debugLog(
-        `Failed to create summary note: stdout=${createResult.stdout} stderr=${createResult.stderr}\n`,
-        DEBUG_LOG,
-      )
-      // Keep state.md: the next Stop resolves it and retries the summary into the
-      // same directory — for every source, including plan-mode, which has no rebuild
-      // path and would otherwise permanently lack its summary. Bounded by
-      // cleanupStaleStates (2h).
-      flushEvents({ message: lastMessage })
-      process.exit(0)
-    }
-
-    // Create per-skill activity notes for mixed sessions (plan + skills)
-    if (state.source !== "skill" && skillInvocations.length > 0) {
-      debugLog(
-        `Mixed session: ${skillInvocations.length} skill(s) detected alongside ${state.source}\n`,
-        DEBUG_LOG,
-      )
-
-      const skillCounts = new Map<string, number>()
-      for (const inv of skillInvocations) {
-        const count = skillCounts.get(inv.skill) ?? 0
-        skillCounts.set(inv.skill, count + 1)
-        const suffix = count > 0 ? `-${count + 1}` : ""
-        const skillNotePath = `${state.plan_dir}/${inv.skill}${suffix}`
-        const contextText = [inv.contextBefore, inv.contextAfter].filter(Boolean).join("\n\n")
-        const skillNoteContent = `---
-type: skill
-date: ${dateKey}
-created: "[[${journalPath}|${datetime}]]"
-plan: "[[${state.plan_dir}/plan|${state.plan_title.replace(/"/g, '\\"')}]]"
-source: skill
-skill: ${inv.skill}
----
-# ${inv.skill}
-
-${contextText || "_No context captured_"}
-`
-        const skillResult = createVaultNote(skillNotePath, skillNoteContent, config.vault)
-        if (!skillResult.success) {
-          debugLog(
-            `Failed to create skill note: ${skillNotePath} stdout=${skillResult.stdout} stderr=${skillResult.stderr}\n`,
-            DEBUG_LOG,
-          )
-        } else {
-          debugLog(`Skill note captured -> ${skillNotePath}.md\n`, DEBUG_LOG)
-        }
-      }
-    }
-
-    // Create tools-stats.md with combined stats from both phases
+    // Pre-compute the planning/execution tool logs it passes in — the shared writer is
+    // source-agnostic (no transcript entries), so these are derived here from the Claude
+    // JSONL transcript alongside the execution-phase assistant turn count.
     const planStats = state.planStats ?? null
-    const toolsNoteContent = formatToolsNoteContent({
-      planStats,
-      execStats: transcriptStats,
-      planTitle: state.plan_title,
-      planDir: state.plan_dir,
-      journalPath,
-      datetime,
-      project,
-      contextCap,
-      ccVersion,
-    })
-
-    if (toolsNoteContent) {
-      const toolsNotePath = `${state.plan_dir}/tools-stats`
-      const toolsResult = createVaultNote(toolsNotePath, toolsNoteContent, config.vault)
-      if (!toolsResult.success) {
-        debugLog(
-          `Failed to create tools-stats note: stdout=${toolsResult.stdout} stderr=${toolsResult.stderr}\n`,
-          DEBUG_LOG,
-        )
-      } else {
-        debugLog(`Tools stats captured -> ${toolsNotePath}.md\n`, DEBUG_LOG)
-      }
-    }
-
-    // Create tools-log.md with chronological tool use log
     const planLog = planStats ? collectToolLog(entries, 0, boundaryIdx) : null
     const execLog = transcriptStats ? collectToolLog(entries, boundaryIdx) : null
-
-    const toolsLogResult = formatToolsLogContent({
-      planLog,
-      execLog,
-      planTitle: state.plan_title,
-      planDir: state.plan_dir,
-      journalPath,
-      datetime,
-      project,
-      contextCap,
-      ccVersion,
-      model: transcriptStats?.model ?? planStats?.model,
-    })
-
-    if (toolsLogResult) {
-      // Create agent prompt files
-      for (const agentFile of toolsLogResult.agentFiles) {
-        const result = createVaultNote(agentFile.path, agentFile.content, config.vault)
-        if (!result.success) {
-          debugLog(
-            `Failed to create agent file: ${agentFile.path} stdout=${result.stdout} stderr=${result.stderr}\n`,
-            DEBUG_LOG,
-          )
-        } else {
-          debugLog(`Agent prompt captured -> ${agentFile.path}.md\n`, DEBUG_LOG)
-        }
-      }
-
-      // Create tools-log.md
-      const toolsLogPath = `${state.plan_dir}/tools-log`
-      const logResult = createVaultNote(toolsLogPath, toolsLogResult.markdown, config.vault)
-      if (!logResult.success) {
-        debugLog(
-          `Failed to create tools-log note: stdout=${logResult.stdout} stderr=${logResult.stderr}\n`,
-          DEBUG_LOG,
-        )
-      } else {
-        debugLog(`Tools log captured -> ${toolsLogPath}.md\n`, DEBUG_LOG)
-      }
-    }
-
-    // Append summary revision to existing plan callout in journal
-    const doneModelLabel = formatModelLabel(transcriptStats?.model, contextCap)
-    const doneRevision = formatJournalRevision(
-      ampmTime,
-      summaryPath,
-      "done",
-      doneModelLabel,
-      summary,
-      newTags,
-    )
-    const journalToModify = state.journal_path || journalPath
-    await appendOrCreateCallout(
-      state.plan_title,
-      doneRevision,
-      project,
-      state.source || "plan-mode",
-      journalToModify,
-      vaultPath,
-      config.vault,
-      journalPath,
-      isSessionJournalEnabled(config) ? formatSessionMarker(shortSessionId(sessionId)) : undefined,
-    )
-
-    updateJournalFrontmatter(
-      journalPath,
-      { date: state.date_key, day: getDayName(), project, tags: newTags },
-      config.vault,
-    )
-
-    // Build enriched stop event with execution stats
     let turnCount = 0
     for (let i = boundaryIdx; i < entries.length; i++) {
       if (entries[i].type === "assistant" && !entries[i].isSidechain) turnCount++
     }
-    const stopText = formatStopText({
-      durationMs: transcriptStats?.durationMs,
-      turns: turnCount,
-      totalToolCalls: transcriptStats?.totalToolCalls,
-      mcpServerCount: transcriptStats?.mcpServers.length,
-      skillCount: skillInvocations.length,
-    })
-    appendEvent(sessionId, {
-      ts: stopTs,
-      type: "stop",
-      ...(stopText ? { text: stopText } : {}),
-      ...(lastMessage ? { message: lastMessage } : {}),
+
+    // The writer derives harness provenance from `state` (state-first) — it never shells out
+    // for `claude --version`. Back-fill cc_version from the SessionStart hint when the state
+    // predates that carry, preserving the Claude hint fallback for provenance and the
+    // tools-note cc_version field.
+    if (state.cc_version === undefined) state.cc_version = mainHint?.cc_version
+
+    const result = await writeExecutionCapture({
+      sessionId,
+      state,
+      config,
+      vaultPath,
+      execStats: stats,
+      transcriptStats,
+      planStats,
+      toolLogPlan: planLog,
+      toolLogExec: execLog,
+      skillInvocations,
+      sessionDocPath: cachedSessionDocPath,
+      lastMessage,
+      payloadMessage,
+      narrativeText,
+      durationMs,
+      project: state.project || stopProject,
+      stopTimestamp: stopTs,
+      turnCount,
     })
 
-    // Create/update session document with all back-links and flush buffered events
-    const planNoteName = state.source === "skill" ? "activity" : "plan"
-    const pendingEvents = readAndClearEvents(sessionId)
-    upsertSessionDoc({
-      sessionId,
-      session: config.session,
-      vault: config.vault,
-      project,
-      sessionDocPath: cachedSessionDocPath,
-      summaries: [{ path: summaryPath, title: `Done: ${state.plan_title}` }],
-      ...(toolsNoteContent
-        ? {
-            toolsStats: [
-              {
-                path: `${state.plan_dir}/tools-stats`,
-                title: `Session Tools: ${state.plan_title}`,
-              },
-            ],
-          }
-        : {}),
-      ...(toolsLogResult
-        ? {
-            toolsLogs: [
-              { path: `${state.plan_dir}/tools-log`, title: `Tool Log: ${state.plan_title}` },
-            ],
-          }
-        : {}),
-      ...(state.source === "skill"
-        ? { activities: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }
-        : { plans: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }),
-      events: pendingEvents,
-    })
+    if (result === null) {
+      // Summary note creation failed — keep state.md for retry (same directory, all sources).
+      // flushEvents mirrors the pre-extraction failure path so the session doc still records
+      // this Stop.
+      flushEvents({ message: lastMessage })
+      process.exit(0)
+    }
 
     // Clean up session state from vault and record the re-capture watermark
     consumeVaultState(state.plan_dir, buildCaptureWatermark(state, spWriteCount, skillCaptureCount))
 
-    console.error(`Done summary captured -> ${summaryPath}.md`)
+    console.error(`Done summary captured -> ${result.summaryPath}.md`)
     debugLog(`Summary captured for ${state.plan_title}\n`, DEBUG_LOG)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
