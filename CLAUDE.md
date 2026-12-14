@@ -57,7 +57,7 @@ The `date_scheme` setting controls how date segments are formatted in vault path
 
 ### Config Cascade (highest priority wins)
 
-1. Project local: `$PROJECT/.claude/capture-plan.toml`
+1. Project local: `$PROJECT/.claude/capture-plan.toml`, then `$PROJECT/.opencode/capture-plan.toml` (`.opencode` wins on key conflicts)
 2. User global: `~/.config/capture-plan/config.toml`
 3. Plugin default: `capture-plan.toml` (repo root)
 

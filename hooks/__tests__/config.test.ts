@@ -351,6 +351,88 @@ describe("loadConfig – session journal keys", () => {
   })
 })
 
+describe("loadConfig – opencode project layer", () => {
+  /** Create a temp project cwd with the given `<dir>/capture-plan.toml` files. */
+  function makeDir(layers: Record<string, string>): string {
+    const dir = mkdtempSync(join(tmpdir(), "capture-plan-opencode-"))
+    for (const [layerDir, toml] of Object.entries(layers)) {
+      mkdirSync(join(dir, layerDir), { recursive: true })
+      writeFileSync(join(dir, layerDir, "capture-plan.toml"), toml, "utf8")
+    }
+    return dir
+  }
+
+  it("reads .opencode/capture-plan.toml when it is the only project layer", async () => {
+    const dir = makeDir({
+      ".opencode":
+        'vault = "X"\nsummarize_model = "openrouter/deepseek/deepseek-v4.1-flash-1017"\n',
+    })
+    try {
+      const config = await loadConfig(dir)
+      expect(config.vault).toBe("X")
+      expect(config.summarize_model).toBe("openrouter/deepseek/deepseek-v4.1-flash-1017")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("prefers .opencode over .claude on conflicting top-level keys", async () => {
+    const dir = makeDir({
+      ".claude": 'vault = "claude-vault"\nproject_name = "claude-project"\n',
+      ".opencode": 'vault = "opencode-vault"\n',
+    })
+    try {
+      const config = await loadConfig(dir)
+      expect(config.vault).toBe("opencode-vault")
+      // Non-conflicting keys from the earlier layer survive.
+      expect(config.project_name).toBe("claude-project")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("deep-merges [session] tables with .opencode winning conflicts", async () => {
+    const dir = makeDir({
+      ".claude":
+        '[session]\nenabled = true\nhost_label = "claude-host"\npath = "Claude/ClaudeSessions"\n',
+      ".opencode": '[session]\npath = "Claude/OpenCodeSessions"\n',
+    })
+    try {
+      const config = await loadConfig(dir)
+      expect(config.session.enabled).toBe(true)
+      expect(config.session.host_label).toBe("claude-host")
+      expect(config.session.path).toBe("Claude/OpenCodeSessions")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("deep-merges [bases] tables with .opencode winning conflicts", async () => {
+    const dir = makeDir({
+      ".claude": "[bases]\nenabled = false\n",
+      ".opencode": '[bases]\npath = "Claude/OpenCodeBases"\n',
+    })
+    try {
+      const config = await loadConfig(dir)
+      expect(config.bases.enabled).toBe(false)
+      expect(config.bases.path).toBe("Claude/OpenCodeBases")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("leaves the project layer empty when neither file exists", async () => {
+    const dir = makeDir({})
+    try {
+      const config = await loadConfig(dir)
+      expect(config.project_name).toBeUndefined()
+      expect(config.warnings).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe("session summary", () => {
   preserveEnv("CAPTURE_PLAN_MOCK_SUMMARIZE")
 

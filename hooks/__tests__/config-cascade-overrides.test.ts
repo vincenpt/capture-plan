@@ -41,6 +41,20 @@ describe("project layer overrides user", () => {
   })
 })
 
+describe("opencode project layer overrides .claude project layer", () => {
+  it("reports the .opencode value and project provenance for a conflicting key", async () => {
+    const output = await runPrintConfig({
+      projectToml: 'vault = "claude-vault"\nproject_name = "claude-project"\n',
+      opencodeProjectToml: 'vault = "opencode-vault"\n',
+    })
+    const vault = findOption(output.options, "vault")
+    expect(vault.value).toBe("opencode-vault")
+    expect(vault.source).toBe("project")
+    const projectName = findOption(output.options, "project_name")
+    expect(projectName.value).toBe("claude-project")
+  })
+})
+
 describe("derived defaults", () => {
   it("session.scan_paths default follows the effective session.path", async () => {
     const output = await runPrintConfig({

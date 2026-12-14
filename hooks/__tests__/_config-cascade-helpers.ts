@@ -196,6 +196,14 @@ export const EXPECTED_OPTIONS: OptionSpec[] = [
     userSample: ["user-skill"],
     projectSample: ["project-skill"],
   },
+  {
+    key: "summarize_model",
+    field: "summarize_model",
+    defaultValue: null,
+    pluginSample: "plugin/provider-model",
+    userSample: "user/provider-model",
+    projectSample: "project/provider-model",
+  },
 ]
 
 /** Render a TOML literal for a single value (string, number, bool, or string array). */
@@ -228,7 +236,10 @@ export function flatTomlFor(spec: OptionSpec, value: unknown): string {
 export interface CascadeFixture {
   pluginToml?: string
   userToml?: string
+  /** `<cwd>/.claude/capture-plan.toml` — the first project layer. */
   projectToml?: string
+  /** `<cwd>/.opencode/capture-plan.toml` — the second project layer, overriding `projectToml`. */
+  opencodeProjectToml?: string
 }
 
 /** Source attribution emitted by print-config for a single option. */
@@ -248,6 +259,7 @@ export interface PrintConfigOutput {
     plugin: string
     user: string
     project: string | null
+    opencode: string | null
   }
   warnings?: ConfigWarning[]
 }
@@ -280,6 +292,11 @@ export async function runPrintConfig(fixture: CascadeFixture): Promise<PrintConf
       const claudeDir = join(projectDir, ".claude")
       mkdirSync(claudeDir, { recursive: true })
       writeFileSync(join(claudeDir, "capture-plan.toml"), fixture.projectToml, "utf8")
+    }
+    if (fixture.opencodeProjectToml !== undefined) {
+      const opencodeDir = join(projectDir, ".opencode")
+      mkdirSync(opencodeDir, { recursive: true })
+      writeFileSync(join(opencodeDir, "capture-plan.toml"), fixture.opencodeProjectToml, "utf8")
     }
 
     const env: Record<string, string | undefined> = {

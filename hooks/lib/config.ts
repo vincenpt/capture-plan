@@ -223,6 +223,26 @@ export async function loadToml(path: string): Promise<Record<string, unknown> | 
   }
 }
 
+/**
+ * Project-local config directories, in cascade order. Both layers are optional; when both
+ * exist the later one (`.opencode`) wins on key conflicts, since it is the more specific
+ * layer for an OpenCode-hosted project.
+ */
+const PROJECT_CONFIG_DIRS = [".claude", ".opencode"] as const
+
+/**
+ * Load the project-local config layers for a cwd, returned in cascade order
+ * (`.claude` first, `.opencode` last). Missing or unparseable files yield `null`
+ * in their slot, so callers can treat absence uniformly.
+ */
+export async function loadProjectConfigLayers(
+  cwd: string,
+): Promise<Array<Record<string, unknown> | null>> {
+  return Promise.all(
+    PROJECT_CONFIG_DIRS.map((dir) => loadToml(join(cwd, dir, "capture-plan.toml"))),
+  )
+}
+
 /** Validate and return a DateScheme, falling back to the default if invalid. */
 function resolveScheme(raw: unknown): DateScheme {
   if (typeof raw === "string" && (DATE_SCHEMES as readonly string[]).includes(raw)) {
@@ -231,18 +251,30 @@ function resolveScheme(raw: unknown): DateScheme {
   return DEFAULT_DATE_SCHEME
 }
 
-/** Load plugin configuration by merging the 3-layer TOML cascade (plugin default, user global, project local). */
+/** Load plugin configuration by merging the cascade (plugin default, user global, then the project-local `.claude` and `.opencode` layers). */
 export async function loadConfig(cwd?: string): Promise<Config> {
   const pluginDefault = await loadToml(PLUGIN_DEFAULT_CONFIG)
   const userGlobal = await loadToml(USER_GLOBAL_CONFIG)
-  const projectPath = cwd ? join(cwd, ".claude", "capture-plan.toml") : null
-  const project = projectPath ? await loadToml(projectPath) : null
+  const projectLayers = cwd ? await loadProjectConfigLayers(cwd) : []
+  const claudeProject = projectLayers[0] ?? null
+  const opencodeProject = projectLayers[1] ?? null
 
   const pluginR = recoverStrayKeysFromLayer(pluginDefault, "plugin")
   const userR = recoverStrayKeysFromLayer(userGlobal, "user")
-  const projectR = recoverStrayKeysFromLayer(project, "project")
-  const warnings: ConfigWarning[] = [...pluginR.warnings, ...userR.warnings, ...projectR.warnings]
-  const merged = { ...pluginR.recovered, ...userR.recovered, ...projectR.recovered }
+  const claudeProjectR = recoverStrayKeysFromLayer(claudeProject, "project")
+  const opencodeProjectR = recoverStrayKeysFromLayer(opencodeProject, "project")
+  const warnings: ConfigWarning[] = [
+    ...pluginR.warnings,
+    ...userR.warnings,
+    ...claudeProjectR.warnings,
+    ...opencodeProjectR.warnings,
+  ]
+  const merged = {
+    ...pluginR.recovered,
+    ...userR.recovered,
+    ...claudeProjectR.recovered,
+    ...opencodeProjectR.recovered,
+  }
 
   const rawProjectName = merged.project_name
   const projectName =
@@ -279,7 +311,8 @@ export async function loadConfig(cwd?: string): Promise<Config> {
   const deepSession = {
     ...(pluginDefault?.session as Record<string, unknown> | undefined),
     ...(userGlobal?.session as Record<string, unknown> | undefined),
-    ...(project?.session as Record<string, unknown> | undefined),
+    ...(claudeProject?.session as Record<string, unknown> | undefined),
+    ...(opencodeProject?.session as Record<string, unknown> | undefined),
   }
   const sessionPath = (deepSession.path as string) || DEFAULT_SESSION_PATH
   const rawPromptMax = deepSession.prompt_max_chars
@@ -305,7 +338,8 @@ export async function loadConfig(cwd?: string): Promise<Config> {
   const deepBases = {
     ...(pluginDefault?.bases as Record<string, unknown> | undefined),
     ...(userGlobal?.bases as Record<string, unknown> | undefined),
-    ...(project?.bases as Record<string, unknown> | undefined),
+    ...(claudeProject?.bases as Record<string, unknown> | undefined),
+    ...(opencodeProject?.bases as Record<string, unknown> | undefined),
   }
   const bases: BasesConfig = {
     enabled: deepBases.enabled !== false,

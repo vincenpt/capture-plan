@@ -43,6 +43,10 @@ path = "Claude/Bases"
 # Skills during plan-mode/superpowers sessions are always captured.
 capture_skills = ["simplify"]
 
+# OpenCode summarization model, as `provider/model`. Used only by the OpenCode capture
+# plugin; Claude Code sessions ignore it.
+# summarize_model = "openrouter/deepseek/deepseek-v4.1-flash-1017"
+
 # Session document capture (toggle via /session skill)
 # Creates session documents that cross-link to plans/summaries/tools.
 # Path segments use project-based grouping: <path>/<project>/<counter>-<id-prefix>.md

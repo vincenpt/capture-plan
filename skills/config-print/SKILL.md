@@ -17,7 +17,7 @@ CLAUDE_CWD="$PWD" bun ${CLAUDE_PLUGIN_ROOT}/hooks/print-config.ts
 
 Parse the JSON output. It contains:
 - `options` — array of objects with `key`, `value`, and `source`
-- `configPaths` — object with `plugin`, `user`, and `project` file paths (resolved for the current platform)
+- `configPaths` — object with `plugin`, `user`, `project`, and `opencode` file paths (resolved for the current platform)
 - `warnings` — optional array of `{ key, table, layer }` entries flagging top-level scalar keys found scoped under a nested table (typically a TOML placement bug — the value is still recovered)
 
 ### 2. Display results
@@ -40,7 +40,8 @@ After the table, extract and display the resolved paths from the JSON response u
 "configPaths": {
   "plugin": "...",
   "user": "...",
-  "project": "..."
+  "project": "...",
+  "opencode": "..."
 }
 ```
 
@@ -48,6 +49,7 @@ Display as:
 - **Plugin default:** `configPaths.plugin`
 - **User global:** `configPaths.user` (auto-resolved for the current platform)
 - **Project local:** `configPaths.project` (or `(not set)` if outside a project)
+- **OpenCode project local:** `configPaths.opencode` (or `(not set)` if outside a project)
 
 ### 4. Show warnings (if any)
 

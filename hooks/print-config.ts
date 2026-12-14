@@ -3,7 +3,12 @@
 
 import { hostname } from "node:os"
 import { join } from "node:path"
-import { getUserConfigDir, recoverStrayKeysFromLayer, sessionScanRoots } from "./lib/config.ts"
+import {
+  getUserConfigDir,
+  loadProjectConfigLayers,
+  recoverStrayKeysFromLayer,
+  sessionScanRoots,
+} from "./lib/config.ts"
 import { type ConfigLayer, type ConfigWarning, PLUGIN_ROOT } from "./lib/types.ts"
 import { loadToml } from "./shared.ts"
 
@@ -88,27 +93,38 @@ const KEYS: KeyDef[] = [
   { key: "superpowers_spec_pattern", field: "superpowers_spec_pattern", defaultValue: null },
   { key: "superpowers_plan_pattern", field: "superpowers_plan_pattern", defaultValue: null },
   { key: "capture_skills", field: "capture_skills", defaultValue: ["simplify"] },
+  { key: "summarize_model", field: "summarize_model", defaultValue: null },
 ]
 
 const cwd = process.env.CLAUDE_CWD
 
 const pluginPath = join(PLUGIN_ROOT, "capture-plan.toml")
 const userPath = join(getUserConfigDir(), "config.toml")
-const projectPath = cwd ? join(cwd, ".claude", "capture-plan.toml") : null
+const claudeProjectPath = cwd ? join(cwd, ".claude", "capture-plan.toml") : null
+const opencodeProjectPath = cwd ? join(cwd, ".opencode", "capture-plan.toml") : null
 
 const rawPluginLayer = await loadToml(pluginPath)
 const rawUserLayer = await loadToml(userPath)
-const rawProjectLayer = projectPath ? await loadToml(projectPath) : null
+const [rawClaudeProjectLayer = null, rawOpencodeProjectLayer = null] = cwd
+  ? await loadProjectConfigLayers(cwd)
+  : []
 
 const pluginR = recoverStrayKeysFromLayer(rawPluginLayer, "plugin")
 const userR = recoverStrayKeysFromLayer(rawUserLayer, "user")
-const projectR = recoverStrayKeysFromLayer(rawProjectLayer, "project")
-const warnings: ConfigWarning[] = [...pluginR.warnings, ...userR.warnings, ...projectR.warnings]
+const claudeProjectR = recoverStrayKeysFromLayer(rawClaudeProjectLayer, "project")
+const opencodeProjectR = recoverStrayKeysFromLayer(rawOpencodeProjectLayer, "project")
+const warnings: ConfigWarning[] = [
+  ...pluginR.warnings,
+  ...userR.warnings,
+  ...claudeProjectR.warnings,
+  ...opencodeProjectR.warnings,
+]
 
 const layers: Array<{ name: ConfigLayer; data: Layer }> = [
   { name: "plugin", data: pluginR.recovered },
   { name: "user", data: userR.recovered },
-  { name: "project", data: projectR.recovered },
+  { name: "project", data: claudeProjectR.recovered },
+  { name: "project", data: opencodeProjectR.recovered },
 ]
 
 const options: ConfigEntry[] = KEYS.map(({ key, table, field, flatKey, defaultValue }) => {
@@ -139,7 +155,8 @@ console.log(
     configPaths: {
       plugin: pluginPath,
       user: userPath,
-      project: projectPath || null,
+      project: claudeProjectPath || null,
+      opencode: opencodeProjectPath || null,
     },
     warnings,
   }),

@@ -117,7 +117,7 @@ rm /tmp/capture-plan-debug.log /tmp/capture-done-debug.log
 
 The plugin ships with a default config. Override settings at any of these locations (highest priority wins):
 
-1. **Project local**: `$PROJECT/.claude/capture-plan.toml`
+1. **Project local**: `$PROJECT/.claude/capture-plan.toml`, then `$PROJECT/.opencode/capture-plan.toml` (when both exist, `.opencode` wins per key)
 2. **User global**: `~/.config/capture-plan/config.toml`
 3. **Plugin default**: `capture-plan.toml` (shipped with plugin)
 
