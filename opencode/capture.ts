@@ -17,14 +17,13 @@ import {
   getVaultPath,
   nextCounter,
 } from "../hooks/lib/obsidian.ts"
-import { DONE_SYSTEM_PROMPT, SESSION_SYSTEM_PROMPT } from "../hooks/lib/prompts.ts"
+import { SESSION_SYSTEM_PROMPT } from "../hooks/lib/prompts.ts"
 import { writeVaultState } from "../hooks/lib/session-state.ts"
 import {
   parseSessionSummaryOutput,
   type Summarizer,
   setSummarizer,
   summarizeSession,
-  summarizeWithClaude,
 } from "../hooks/lib/summarizer.ts"
 import {
   extractTitle,
@@ -212,8 +211,6 @@ export interface BuildOpencodeStateOptions {
   config: Config
   project: string
   title: string
-  summary: string
-  tags: string
   reuse?: OpencodeStateReuse
 }
 
@@ -225,7 +222,7 @@ export interface BuildOpencodeStateOptions {
  * re-capture rewrites the same notes in place). No `plan.md` is created for opencode.
  */
 export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promise<SessionState> {
-  const { sessionId, config, project, title, tags, reuse } = opts
+  const { sessionId, config, project, title, reuse } = opts
   const dateParts = getDateParts()
   const dateDir = getPlanDatePath(config, dateParts)
   const planDir = reuse
@@ -243,7 +240,6 @@ export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promi
     timestamp: new Date().toISOString(),
     journal_path: getJournalPath(config),
     project,
-    tags,
     harness: "opencode",
     oc_version: harness.version,
     source: "opencode",
@@ -276,7 +272,6 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
   const stored = readCaptureStorage(ctx.storage.get(storageKey))
   if (stored && stored.messageCount === messages.length) return
 
-  const { summary, tags } = await summarizeWithClaude(cap.narrativeText, DONE_SYSTEM_PROMPT)
   const sessionSummary = await summarizeSession(cap.firstPrompt, cap.lastReply)
   const title = sessionSummary?.title || extractTitle(cap.narrativeText) || "OpenCode session"
 
@@ -290,8 +285,6 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     config,
     project,
     title,
-    summary,
-    tags,
     ...(reuse ? { reuse } : {}),
   })
 

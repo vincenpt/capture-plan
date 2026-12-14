@@ -18,7 +18,7 @@ import type { OpenCodeMessage } from "../../opencode/ingest.ts"
 import * as configModule from "../lib/config.ts"
 import { setHarnessInfoProvider } from "../lib/harness.ts"
 import * as spawn from "../lib/spawn.ts"
-import { setSummarizer } from "../lib/summarizer.ts"
+import * as summarizerModule from "../lib/summarizer.ts"
 import type { Config } from "../shared.ts"
 
 type SpawnResult = {
@@ -151,7 +151,7 @@ function dirOf(call: string[], noteName: string): string {
 
 afterEach(() => {
   setHarnessInfoProvider(null)
-  setSummarizer(null)
+  summarizerModule.setSummarizer(null)
 })
 
 describe("buildOpencodeState", () => {
@@ -166,8 +166,6 @@ describe("buildOpencodeState", () => {
       config,
       project: "capture-plan",
       title: "Add a feature",
-      summary: "Built it",
-      tags: "feature",
     })
     restore()
 
@@ -175,6 +173,7 @@ describe("buildOpencodeState", () => {
     expect(state.harness).toBe("opencode")
     expect(state.oc_version).toBe("0.1.0")
     expect(state.plan_dir).toMatch(/\/008-add-a-feature$/)
+    expect(state.tags).toBeUndefined()
     expect(calls.filter((c) => c.includes("folders")).length).toBe(1)
   })
 
@@ -185,8 +184,6 @@ describe("buildOpencodeState", () => {
       config,
       project: "capture-plan",
       title: "Drifted Title",
-      summary: "Built it",
-      tags: "feature",
       reuse: { planDir: "Claude/Plans/2026/06-12/008-add-a-feature", title: "Add a feature" },
     })
     restore()
@@ -338,5 +335,31 @@ describe("onSessionIdle", () => {
     expect(calls.filter((c) => c.includes("folders")).length).toBe(1)
     restore()
     loadSpy.mockRestore()
+  })
+
+  it("(d) does not pre-summarize: only summarizeSession for the title, then the writer's summarize", async () => {
+    const messages = makeMessages()
+    const { ctx } = makePluginStub(() => messages)
+    const { restore } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+
+    const summarizeSpy = spyOn(summarizerModule, "summarizeWithClaude").mockImplementation(
+      async () => ({ summary: "Writer summary", tags: "writer-tag" }),
+    )
+    const sessionSummarizeSpy = spyOn(summarizerModule, "summarizeSession").mockImplementation(
+      async () => ({ title: "Session Title", summary: "s", tags: "t" }),
+    )
+
+    await onSessionIdle(ctx, { sessionID: "oc-session-4", directory: "/proj/capture-plan" })
+
+    // The title is derived via one summarizeSession call; the ONLY summarize call is the
+    // writer's own (a second pre-summarize before writeExecutionCapture would make this 2).
+    expect(sessionSummarizeSpy).toHaveBeenCalledTimes(1)
+    expect(summarizeSpy).toHaveBeenCalledTimes(1)
+
+    restore()
+    loadSpy.mockRestore()
+    summarizeSpy.mockRestore()
+    sessionSummarizeSpy.mockRestore()
   })
 })
