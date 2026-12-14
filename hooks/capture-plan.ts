@@ -5,6 +5,7 @@
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PLAN_SYSTEM_PROMPT } from "./lib/prompts.ts"
+import { readStdin } from "./lib/runtime.ts"
 import {
   appendEvent,
   appendOrCreateCallout,
@@ -105,7 +106,7 @@ async function extractPlanContent(
 async function main(): Promise<void> {
   console.error("[capture-plan] hook invoked")
   try {
-    const input = await Bun.stdin.text()
+    const input = await readStdin()
     debugLog(`=== ${new Date().toISOString()} ===\n${input}\n---\n`, DEBUG_LOG)
 
     const payload: HookPayload = JSON.parse(input)

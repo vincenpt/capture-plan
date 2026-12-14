@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { DONE_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, SKILL_SYSTEM_PROMPT } from "./lib/prompts.ts"
+import { readStdin } from "./lib/runtime.ts"
 import { IS_DEV_MODE, isDevSessionInPluginRepo, PLUGIN_ROOT } from "./lib/types.ts"
 import {
   appendEvent,
@@ -457,7 +458,7 @@ ${contextText || "_No context captured_"}
 async function main(): Promise<void> {
   console.error("[capture-done] hook invoked")
   try {
-    const input = await Bun.stdin.text()
+    const input = await readStdin()
     debugLog(`=== STOP ${new Date().toISOString()} ===\n${input}\n---\n`, DEBUG_LOG)
 
     const payload: StopPayload = JSON.parse(input)

@@ -1,9 +1,10 @@
 // types.ts — Shared type definitions and path constants
 
 import { existsSync } from "node:fs"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { isAbsolute, join, relative, resolve } from "node:path"
 import type { TranscriptStats } from "../transcript.ts"
 import type { DateScheme } from "./dates.ts"
+import { pluginRoot } from "./runtime.ts"
 
 /** Configuration for a single path section (plan or journal). */
 export interface PathConfig {
@@ -190,10 +191,10 @@ export interface ToolsLogResult {
   agentFiles: AgentFileEntry[]
 }
 
-/** Absolute path to the hooks/ directory (derived from the running script). */
-export const HOOKS_DIR = dirname(Bun.main)
-/** Absolute path to the plugin root directory. Prefers CLAUDE_PLUGIN_ROOT env var (set by CC for plugin hooks) over Bun.main derivation to avoid symlink resolution issues. */
-export const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || dirname(HOOKS_DIR)
+/** Absolute path to the plugin root directory. Prefers CLAUDE_PLUGIN_ROOT env var (set by CC for plugin hooks) over module-relative derivation to avoid symlink resolution issues. */
+export const PLUGIN_ROOT = pluginRoot()
+/** Absolute path to the hooks/ directory (derived from the plugin root). */
+export const HOOKS_DIR = join(PLUGIN_ROOT, "hooks")
 /** True when the plugin is running from a symlinked dev repo (has .git dir). */
 export const IS_DEV_MODE: boolean = existsSync(join(PLUGIN_ROOT, ".git"))
 

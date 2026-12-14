@@ -4,6 +4,7 @@
 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { readStdin } from "./lib/runtime.ts"
 import {
   appendEvent,
   type Config,
@@ -38,7 +39,7 @@ interface EventPayload {
 
 async function main(): Promise<void> {
   try {
-    const input = await Bun.stdin.text()
+    const input = await readStdin()
     const payload: EventPayload = JSON.parse(input)
     const sessionId = payload.session_id
     if (!sessionId) return

@@ -6,6 +6,7 @@
 import { writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { readStdin } from "./lib/runtime.ts"
 import { createSessionDoc } from "./lib/session-doc.ts"
 
 import { type ContextHint, PLUGIN_ROOT } from "./lib/types.ts"
@@ -42,7 +43,7 @@ async function main(): Promise<void> {
   let sessionEnabled = false
   let suggestBackfill = false
   try {
-    const input = await Bun.stdin.text()
+    const input = await readStdin()
     const envRoot = process.env.CLAUDE_PLUGIN_ROOT ?? "unset"
     debugLog(
       `=== SESSION START ${new Date().toISOString()} ===\nstdin length=${input.length} PLUGIN_ROOT=${PLUGIN_ROOT} CLAUDE_PLUGIN_ROOT=${envRoot}\n`,
