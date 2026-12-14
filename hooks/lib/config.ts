@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
+import { parse as parseToml } from "smol-toml"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
 import { debugLog } from "./text.ts"
 import {
@@ -209,17 +210,10 @@ export function recoverStrayKeysFromLayer(
 /** Load and parse a TOML file, returning null if the file is missing or unparseable. */
 export async function loadToml(path: string): Promise<Record<string, unknown> | null> {
   try {
-    const loaded = await import(path)
-    return loaded.default ?? loaded
+    const raw = readFileSync(path, "utf8")
+    return parseToml(raw) as Record<string, unknown>
   } catch {
-    // Fallback: import() can fail through symlinks in dev mode.
-    // Read the file directly and parse with Bun's built-in TOML parser.
-    try {
-      const raw = readFileSync(path, "utf8")
-      return Bun.TOML.parse(raw) as Record<string, unknown>
-    } catch {
-      return null
-    }
+    return null
   }
 }
 
