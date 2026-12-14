@@ -102,8 +102,8 @@ function makePluginStub(messages: () => OpenCodeMessage[]): {
     app: { version: "0.1.0" },
     session: { context: async () => messages() },
     storage: {
-      get: (key) => storage.get(key),
-      set: (key, value) => {
+      get: async (key) => storage.get(key),
+      set: async (key, value) => {
         storage.set(key, value)
       },
     },
@@ -201,7 +201,7 @@ describe("makeOpenCodeSummarizer", () => {
     return {
       app: { version: "0.1.0" },
       session: { context: async () => [] },
-      storage: { get: () => undefined, set: () => {} },
+      storage: { get: async () => undefined, set: async () => {} },
       experimental: {
         generate: {
           text: async (input) => {

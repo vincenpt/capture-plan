@@ -58,10 +58,11 @@ export interface GenerateTextOutput {
   text?: string
 }
 
-/** Durable JSON store exposed by the OpenCode plugin context (`ctx.storage`). */
+/** Durable JSON store exposed by the OpenCode plugin context (`ctx.storage`).
+ *  Access is async in the real SDK, so every read/write is awaited. */
 export interface PluginStorage {
-  get(key: string): unknown
-  set(key: string, value: unknown): void
+  get(key: string): Promise<unknown>
+  set(key: string, value: unknown): Promise<void>
 }
 
 /** Minimal structural view of the OpenCode `@opencode/plugin` context used here.
@@ -269,7 +270,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
   if (cap === null) return
 
   const storageKey = `${STORAGE_PREFIX}${ev.sessionID}`
-  const stored = readCaptureStorage(ctx.storage.get(storageKey))
+  const stored = readCaptureStorage(await ctx.storage.get(storageKey))
   if (stored && stored.messageCount === messages.length) return
 
   const sessionSummary = await summarizeSession(cap.firstPrompt, cap.lastReply)
@@ -316,7 +317,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     turnCount: cap.toolLog.turns.length,
   })
 
-  ctx.storage.set(storageKey, {
+  await ctx.storage.set(storageKey, {
     messageCount: messages.length,
     planDir: state.plan_dir,
     title: state.plan_title,
