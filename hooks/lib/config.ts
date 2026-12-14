@@ -4,9 +4,8 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 import { DATE_SCHEMES, type DateScheme } from "./dates.ts"
-import { SESSION_SYSTEM_PROMPT } from "./prompts.ts"
-import { runCommand, runCommandSync } from "./spawn.ts"
-import { debugLog, filterNoiseTags } from "./text.ts"
+import { runCommandSync } from "./spawn.ts"
+import { debugLog } from "./text.ts"
 import {
   type BasesConfig,
   type Config,
@@ -19,6 +18,17 @@ import {
   type SessionConfig,
   WATERMARK_KEYS,
 } from "./types.ts"
+
+export {
+  claudeSummarizer,
+  getSummarizer,
+  parseSessionSummaryOutput,
+  type SessionSummary,
+  type Summarizer,
+  setSummarizer,
+  summarizeSession,
+  summarizeWithClaude,
+} from "./summarizer.ts"
 
 /**
  * Returns Claude Code's config directory, honoring the `CLAUDE_CONFIG_DIR` env var.
@@ -324,137 +334,6 @@ export function resolveHostLabel(session: SessionConfig): string {
 export function sessionScanRoots(session: SessionConfig): string[] {
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "")
   return [...new Set([session.path, ...(session.scan_paths ?? [])].map(norm))]
-}
-
-const SUMMARIZE_TIMEOUT_MS = 30_000
-/** Session-summary budget: shorter than SUMMARIZE_TIMEOUT_MS so it plus the done capture's own
- *  summarizeWithClaude call fit inside the 60 s Stop hook timeout. */
-const SESSION_SUMMARY_TIMEOUT_MS = 15_000
-
-/** Run Claude Haiku once with the given system prompt. Returns trimmed stdout, or null on non-zero exit, timeout, "not logged in", or empty output. */
-async function runHaiku(
-  content: string,
-  systemPrompt: string,
-  timeoutMs: number = SUMMARIZE_TIMEOUT_MS,
-): Promise<string | null> {
-  try {
-    const proc = runCommand(
-      [
-        "claude",
-        "-p",
-        "--bare",
-        "--max-turns",
-        "1",
-        "--model",
-        "claude-haiku-4-5-20251001",
-        "--output-format",
-        "text",
-        "--system-prompt",
-        systemPrompt,
-        "Summarise and tag this content:",
-      ],
-      { input: content },
-    )
-    const timeout = new Promise<never>((_, reject) => {
-      setTimeout(() => {
-        proc.kill()
-        reject(new Error("summarize timed out"))
-      }, timeoutMs)
-    })
-    const result = await Promise.race([
-      (async () => {
-        const output = await new Response(proc.stdout).text()
-        const exitCode = await proc.exited
-        return { output, exitCode }
-      })(),
-      timeout,
-    ])
-    if (result.exitCode !== 0 || result.output.toLowerCase().includes("not logged in")) return null
-    return result.output.trim() || null
-  } catch {
-    return null
-  }
-}
-
-/** Summarize content using Claude Haiku, returning a short summary and comma-separated tags. Falls back to text extraction on failure or timeout. */
-export async function summarizeWithClaude(
-  content: string,
-  systemPrompt: string,
-): Promise<{ summary: string; tags: string }> {
-  if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
-    const stub = content
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-    return { summary: stub || "Mock summary", tags: "e2e-test" }
-  }
-
-  let summary = ""
-  let tags = ""
-
-  const output = await runHaiku(content, systemPrompt)
-  if (output !== null) {
-    const lines = output.split("\n").filter(Boolean)
-    if (lines.length >= 1) summary = lines[0].trim()
-    if (lines.length >= 2) tags = filterNoiseTags(lines[lines.length - 1].trim())
-  }
-
-  if (!summary) {
-    summary = content
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/^(?:#+\s*|\|.*\|$|\s*[-*]\s+)/gm, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 200)
-    if (!summary) summary = "Captured from Claude Code session."
-  }
-  if (!tags) tags = ""
-  summary = summary.replace(/\n/g, " ").trim()
-  return { summary, tags }
-}
-
-/** Title, summary and tags for a session journal entry. */
-export interface SessionSummary {
-  title: string
-  summary: string
-  tags: string
-}
-
-const SESSION_LABEL_RE = /^(?:title|summary|tags)\s*:\s*/i
-
-/** Parse the three-line Haiku session output. Returns null when there are fewer than two non-empty lines. */
-export function parseSessionSummaryOutput(output: string): SessionSummary | null {
-  const lines = output
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-  if (lines.length < 2) return null
-  const clean = (l: string) => l.replace(SESSION_LABEL_RE, "").trim()
-  return {
-    title: clean(lines[0]).slice(0, 60),
-    summary: clean(lines[1]).slice(0, 200),
-    tags: lines[2] ? filterNoiseTags(clean(lines[2])) : "",
-  }
-}
-
-/** Summarise a session from its initial prompt and first reply. Returns null when Haiku fails, so callers can retry later. */
-export async function summarizeSession(
-  prompt: string,
-  reply: string,
-): Promise<SessionSummary | null> {
-  if (process.env.CAPTURE_PLAN_MOCK_SUMMARIZE) {
-    return {
-      title: prompt.slice(0, 60),
-      summary: reply.replace(/\s+/g, " ").trim().slice(0, 200) || "Mock summary",
-      tags: "e2e-test",
-    }
-  }
-  const output = await runHaiku(
-    `Initial prompt:\n${prompt.slice(0, 2000)}\n\nFirst reply:\n${reply.slice(0, 3000)}`,
-    SESSION_SYSTEM_PROMPT,
-    SESSION_SUMMARY_TIMEOUT_MS,
-  )
-  return output === null ? null : parseSessionSummaryOutput(output)
 }
 
 const DEFAULT_CONTEXT_CAP = 200_000
