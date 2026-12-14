@@ -55,11 +55,17 @@ interface PluginContext extends CorePluginContext {
   event: EventContext
 }
 
-/** Sync the managed Bases exactly once per plugin load (module-level gate). */
+/** Sync the managed Bases, closing the gate only when a sync actually ran. A disabled or
+ *  failed sync leaves the gate open so the `session.created` re-check can retry on a later
+ *  session. Never throws. */
 function syncBasesOnce(config: Config): void {
   if (basesSynced) return
-  basesSynced = true
-  syncBases(config, BASES_DEBUG_LOG)
+  try {
+    const result = syncBases(config, BASES_DEBUG_LOG)
+    if (result.synced) basesSynced = true
+  } catch {
+    // Leave basesSynced false so the session.created re-check can retry.
+  }
 }
 
 /** Read a string field from an event, checking both the top level and `properties`. */
