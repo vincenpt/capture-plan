@@ -5,8 +5,11 @@ import { join } from "node:path"
 import { updateContextHint } from "./config.ts"
 import {
   createVaultNote,
+  createVaultNoteAsync,
   getVaultPath,
+  getVaultPathAsync,
   readVaultNote,
+  readVaultNoteAsync,
   removeVaultProperty,
   runObsidian,
   setVaultProperty,
@@ -68,6 +71,35 @@ function resolveSessionDocPath(
     return `${sessionPath}/${projectSlug}/${padCounter(max + 1)}-${firstSegment}`
   }
   return `${sessionPath}/${projectSlug}/001-${firstSegment}`
+}
+
+/** Resolve a session-doc path asynchronously without a blocking CLI call. */
+async function resolveSessionDocPathAsync(
+  sessionPath: string,
+  sessionId: string,
+  projectSlug: string,
+  vault?: string,
+): Promise<string> {
+  const firstSegment = sessionId.split("-")[0]
+  const vaultPath = await getVaultPathAsync(vault)
+  if (!vaultPath) return `${sessionPath}/${projectSlug}/001-${firstSegment}`
+  const projectDir = join(vaultPath, sessionPath, projectSlug)
+  let entries: string[]
+  try {
+    entries = readdirSync(projectDir)
+  } catch {
+    entries = []
+  }
+  let max = 0
+  for (const entry of entries) {
+    const name = entry.replace(/\.md$/, "")
+    if (COUNTER_PREFIX_RE.test(name) && name.endsWith(firstSegment)) {
+      return `${sessionPath}/${projectSlug}/${name}`
+    }
+    const m = name.match(COUNTER_PREFIX_RE)
+    if (m) max = Math.max(max, parseInt(m[1], 10))
+  }
+  return `${sessionPath}/${projectSlug}/${padCounter(max + 1)}-${firstSegment}`
 }
 
 /** Options for initially creating a session document in the vault. */
@@ -339,6 +371,45 @@ export function upsertSessionDoc(opts: UpsertSessionDocOpts): boolean {
   const content = `---\n${fmLines.join("\n")}\n---\n# Session Log\n\n## Events\n\n${eventsSection}`
 
   return createVaultNote(docPath, content, opts.vault).success
+}
+
+/** Create or update a session document with awaited, timeout-bounded CLI calls. */
+export async function upsertSessionDocAsync(opts: UpsertSessionDocOpts): Promise<boolean> {
+  const projectSlug = toSlug(opts.project || FALLBACK_PROJECT)
+  const docPath =
+    opts.sessionDocPath !== undefined
+      ? opts.sessionDocPath.replace(/\.md$/, "")
+      : await resolveSessionDocPathAsync(opts.session.path, opts.sessionId, projectSlug, opts.vault)
+  const existingContent = await readVaultNoteAsync(docPath, opts.vault)
+  const ex = existingContent ? parseSessionDoc(existingContent) : null
+  const plans = mergeLinks(ex?.plans ?? [], opts.plans ?? [])
+  const summaries = mergeLinks(ex?.summaries ?? [], opts.summaries ?? [])
+  const toolsStats = mergeLinks(ex?.toolsStats ?? [], opts.toolsStats ?? [])
+  const toolsLogs = mergeLinks(ex?.toolsLogs ?? [], opts.toolsLogs ?? [])
+  const activities = mergeLinks(ex?.activities ?? [], opts.activities ?? [])
+  const fmLines = formatSessionFmLines({
+    sessionId: opts.sessionId,
+    project: opts.project ?? ex?.project,
+    started: ex?.started,
+    model: ex?.model,
+    contextWindow: ex?.contextWindow,
+    ccVersion: ex?.ccVersion,
+    mode: opts.mode ?? ex?.mode ?? "normal",
+    journal: opts.journal ?? ex?.journal ?? undefined,
+  })
+  const linkSections = [
+    formatLinksYaml("plans", plans),
+    formatLinksYaml("summaries", summaries),
+    formatLinksYaml("tools_stats", toolsStats),
+    formatLinksYaml("tools_logs", toolsLogs),
+    formatLinksYaml("activities", activities),
+  ].filter(Boolean)
+  if (linkSections.length > 0) fmLines.push(linkSections.join("\n"))
+  const newEventLines = (opts.events ?? []).map(formatEventLine)
+  const allEventLines = [...(ex?.eventLines ?? []), ...newEventLines]
+  const eventsSection = allEventLines.length > 0 ? `${allEventLines.join("\n\n")}\n` : ""
+  const content = `---\n${fmLines.join("\n")}\n---\n# Session Log\n\n## Events\n\n${eventsSection}`
+  return (await createVaultNoteAsync(docPath, content, opts.vault)).success
 }
 
 /** Options for relocating a session document to a different project folder. */

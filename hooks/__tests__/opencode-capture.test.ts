@@ -118,15 +118,28 @@ function makePluginStub(messages: () => OpenCodeMessage[]): {
  *  (so a fresh capture allocates `008-`), and succeeds silently on everything else. */
 function installRecorder(): { restore: () => void; calls: string[][] } {
   const calls: string[][] = []
-  const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
+  const spy = spyOn(spawn, "runCommand").mockImplementation((cmd: string[]) => {
     calls.push([...cmd])
     const result: SpawnResult = { exitCode: 0, success: true, stdout: "", stderr: "" }
     if (cmd.includes("folders")) {
       const folderArg = cmd.find((c) => c.startsWith("folder=")) ?? ""
       result.stdout = `${folderArg.slice("folder=".length)}/007-existing`
     }
-    return result
-  }) as typeof spawn.runCommandSync)
+    const stream = (text: string) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text))
+          controller.close()
+        },
+      })
+    return {
+      stdout: stream(result.stdout),
+      stderr: stream(result.stderr),
+      exited: Promise.resolve(result.exitCode),
+      kill: () => {},
+      pid: 1,
+    }
+  })
   return { restore: () => spy.mockRestore(), calls }
 }
 

@@ -16,6 +16,7 @@ import {
   relocateSessionDoc,
   type SessionJournalFields,
   upsertSessionDoc,
+  upsertSessionDocAsync,
 } from "../lib/session-doc.ts"
 import * as spawn from "../lib/spawn.ts"
 import type { SessionConfig } from "../lib/types.ts"
@@ -34,6 +35,35 @@ function defaultSession(overrides?: Partial<SessionConfig>): SessionConfig {
  * Handles: vault info=path, read, create, move, delete, file (exists check).
  */
 function mockObsidianCli(): ReturnType<typeof spyOn> {
+  return mockObsidianCliSync()
+}
+
+/** Handle Obsidian CLI arguments using the same temp vault for sync and async tests. */
+function handleObsidianCli(cmd: string[]): { stdout: string; exitCode: number } {
+  const findArg = (prefix: string) =>
+    cmd.find((a: string) => a.startsWith(prefix))?.slice(prefix.length)
+  const command = cmd.find((a: string, i: number) => i > 0 && !a.startsWith("vault="))
+  if (command === "vault") return { stdout: tempDir, exitCode: 0 }
+  if (command === "read") {
+    try {
+      return { stdout: readFileSync(join(tempDir, findArg("path=") ?? ""), "utf8"), exitCode: 0 }
+    } catch {
+      return { stdout: "not found", exitCode: 1 }
+    }
+  }
+  if (command === "create") {
+    const pathArg = findArg("path=")
+    if (pathArg) {
+      const absPath = join(tempDir, pathArg.endsWith(".md") ? pathArg : `${pathArg}.md`)
+      mkdirSync(join(absPath, ".."), { recursive: true })
+      writeFileSync(absPath, (findArg("content=") ?? "").replace(/\\n/g, "\n"))
+    }
+    return { stdout: "", exitCode: 0 }
+  }
+  return { stdout: "", exitCode: 0 }
+}
+
+function mockObsidianCliSync(): ReturnType<typeof spyOn> {
   return spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     const ok = (stdout = "") => ({
       exitCode: 0,
@@ -50,7 +80,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
 
     const findArg = (prefix: string) =>
       cmd.find((a: string) => a.startsWith(prefix))?.slice(prefix.length)
-    const command = cmd.find((a: string) => !a.startsWith("obsidian") && !a.startsWith("vault="))
+    const command = cmd.find((a: string, i: number) => i > 0 && !a.startsWith("vault="))
 
     if (command === "vault") {
       const info = findArg("info=")
@@ -268,6 +298,56 @@ describe("upsertSessionDoc", () => {
     const projectDir = join(tempDir, SESSION_PATH, "test-proj")
     expect(existsSync(join(projectDir, "aabb1122.md"))).toBe(false)
     expect(existsSync(join(projectDir, "001-aabb1122.md"))).toBe(true)
+  })
+})
+
+describe("upsertSessionDocAsync", () => {
+  it("preserves links and events across cached-path upserts", async () => {
+    const asyncSpy = spyOn(spawn, "runCommand").mockImplementation((cmd: string[]) => {
+      const result = handleObsidianCli(cmd)
+      const stream = (text: string) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(text))
+            controller.close()
+          },
+        })
+      return {
+        stdout: stream(result.stdout),
+        stderr: stream(""),
+        exited: Promise.resolve(result.exitCode),
+        kill: () => {},
+        pid: 1,
+      }
+    })
+    const docPath = `${SESSION_PATH}/my-app/001-aabb1122`
+    try {
+      const first = await upsertSessionDocAsync({
+        sessionId: "aabb1122-0000-0000-0000-000000000000",
+        session: defaultSession(),
+        project: "my-app",
+        sessionDocPath: docPath,
+        summaries: [{ path: "Plans/001/summary", title: "Summary" }],
+        events: [{ ts: "2026-04-05T10:00:00Z", type: "stop" }],
+      })
+      const second = await upsertSessionDocAsync({
+        sessionId: "aabb1122-0000-0000-0000-000000000000",
+        session: defaultSession(),
+        project: "my-app",
+        sessionDocPath: `${docPath}.md`,
+        toolsStats: [{ path: "Plans/001/tools-stats", title: "Tools" }],
+      })
+      expect(first).toBe(true)
+      expect(second).toBe(true)
+    } finally {
+      asyncSpy.mockRestore()
+    }
+
+    const content = readFileSync(join(tempDir, `${docPath}.md`), "utf8")
+    expect(content).toContain("[[Plans/001/summary|Summary]]")
+    expect(content).toContain("[[Plans/001/tools-stats|Tools]]")
+    expect(content).toContain("`stop` — Turn completed")
+    expect(existsSync(join(tempDir, `${docPath}.md.md`))).toBe(false)
   })
 })
 

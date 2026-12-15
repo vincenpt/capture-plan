@@ -3,7 +3,15 @@
 import type { TranscriptStats } from "../transcript.ts"
 import type { DateScheme } from "./dates.ts"
 import { formatDatePath, getDatePartsFor } from "./dates.ts"
-import { createVaultNote, listVaultFolders, readVaultNote, runObsidian } from "./obsidian.ts"
+import {
+  createVaultNote,
+  createVaultNoteAsync,
+  listVaultFolders,
+  readVaultNote,
+  runObsidian,
+  runObsidianAsync,
+} from "./obsidian.ts"
+import { readFileSafe } from "./obsidian-async.ts"
 import { ensureMdExt } from "./text.ts"
 import type {
   Config,
@@ -108,6 +116,41 @@ export function writeVaultState(state: SessionState, vault?: string): boolean {
   }
   lines.push("---")
   return createVaultNote(`${state.plan_dir}/state`, lines.join("\n"), vault).success
+}
+
+/** Persist session state asynchronously for long-lived plugin processes. */
+export async function writeVaultStateAsync(state: SessionState, vault?: string): Promise<boolean> {
+  const lines: string[] = ["---"]
+  const props: [string, string | undefined][] = [
+    ["session_id", state.session_id],
+    ["plan_slug", state.plan_slug],
+    ["plan_title", state.plan_title],
+    ["plan_dir", state.plan_dir],
+    ["date_key", state.date_key],
+    ["timestamp", state.timestamp],
+    ["journal_path", state.journal_path],
+    ["project", state.project],
+    ["tags", state.tags],
+    ["model", state.model],
+    ["cc_version", state.cc_version],
+    ["harness", state.harness],
+    ["oc_version", state.oc_version],
+    ["source", state.source],
+    ["spec_path", state.spec_path],
+    ["skill_name", state.skill_name],
+    ["completed", state.completed ? "true" : undefined],
+  ]
+  for (const [name, value] of props) {
+    if (value) lines.push(`${name}: ${value}`)
+  }
+  if (state.planStats) lines.push(`plan_stats_json: ${JSON.stringify(state.planStats)}`)
+  lines.push("---")
+  return (await createVaultNoteAsync(`${state.plan_dir}/state`, lines.join("\n"), vault)).success
+}
+
+/** Consume a state marker asynchronously. */
+export async function deleteVaultStateAsync(planDir: string, vault?: string): Promise<void> {
+  await runObsidianAsync(["delete", `path=${planDir}/state.md`, "permanent"], vault)
 }
 
 /**
@@ -364,7 +407,7 @@ export async function appendRevisionToCallout(
   vault?: string,
 ): Promise<boolean> {
   try {
-    const content = await Bun.file(journalFilePath).text()
+    const content = await readFileSafe(journalFilePath)
     const lines = content.split("\n")
 
     // Find > [!plan]+ {title} header

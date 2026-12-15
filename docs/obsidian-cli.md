@@ -31,6 +31,7 @@
 obsidian <command> [options]
 ```
 
+- **Windows launcher**: Node's process launcher resolves bare `obsidian` to the GUI `Obsidian.exe`, which can wait indefinitely during application startup and block its parent process. The console client `Obsidian.com` is installed beside it at `%LOCALAPPDATA%\Programs\Obsidian\Obsidian.com`, but is not necessarily on `PATH`; capture-plan prefers that path when it exists.
 - **Vault targeting**: `vault=<name>` must be the first parameter before any command.
   ```shell
   obsidian vault=Notes create path="test.md" content="hello"

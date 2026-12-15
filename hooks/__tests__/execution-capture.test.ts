@@ -109,14 +109,14 @@ function makeInput(overrides: Partial<ExecutionCaptureInput> = {}): ExecutionCap
   }
 }
 
-/** Catch-all runCommandSync spy: records every call and succeeds silently unless asked to
+/** Catch-all process spy: records every call and succeeds silently unless asked to
  *  fail the summary-note `create` (to exercise the keep-state.md failure path). */
 function installRecorder(opts: { failSummaryCreate?: boolean } = {}): {
   restore: () => void
   calls: string[][]
 } {
   const calls: string[][] = []
-  const spy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
+  const syncSpy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
     const result: SpawnResult = { exitCode: 0, success: true, stdout: "", stderr: "" }
     if (opts.failSummaryCreate) {
@@ -128,7 +128,33 @@ function installRecorder(opts: { failSummaryCreate?: boolean } = {}): {
     }
     return result
   }) as typeof spawn.runCommandSync)
-  return { restore: () => spy.mockRestore(), calls }
+  const asyncSpy = spyOn(spawn, "runCommand").mockImplementation((cmd: string[]) => {
+    calls.push([...cmd])
+    const pathArg = cmd.find((a) => a.startsWith("path=")) ?? ""
+    const failed = Boolean(
+      opts.failSummaryCreate && cmd.includes("create") && pathArg.endsWith("/summary"),
+    )
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close()
+        },
+      })
+    return {
+      stdout: stream(),
+      stderr: stream(),
+      exited: Promise.resolve(failed ? 1 : 0),
+      kill: () => {},
+      pid: 1,
+    }
+  })
+  return {
+    restore: () => {
+      syncSpy.mockRestore()
+      asyncSpy.mockRestore()
+    },
+    calls,
+  }
 }
 
 /** Filter recorded calls to Obsidian `create` invocations targeting the given note name. */

@@ -5,6 +5,8 @@
 // `Bun.spawnSync` / `Bun.spawn` contract the rest of the core relies on.
 
 import { spawn, spawnSync } from "node:child_process"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { Readable } from "node:stream"
 
 /** Result of a command run to completion. */
@@ -35,6 +37,18 @@ function toWebStream(stream: Readable | null): ReadableStream<Uint8Array> {
     })
   }
   return Readable.toWeb(stream) as ReadableStream<Uint8Array>
+}
+
+/** Resolve Obsidian's console client instead of its GUI executable on Windows. */
+export function obsidianCommand(): string {
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA
+    if (localAppData) {
+      const consoleClient = join(localAppData, "Programs", "Obsidian", "Obsidian.com")
+      if (existsSync(consoleClient)) return consoleClient
+    }
+  }
+  return "obsidian"
 }
 
 /** Run `cmd` to completion, where `cmd` is the full argv array

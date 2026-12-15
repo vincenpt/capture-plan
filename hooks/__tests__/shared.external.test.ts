@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { summarizeSession } from "../lib/config.ts"
+import { obsidianArgs } from "../lib/obsidian.ts"
 import type { SpawnHandle, SyncResult } from "../lib/spawn.ts"
 import * as spawn from "../lib/spawn.ts"
 import {
@@ -34,6 +35,8 @@ interface SpawnSyncCall {
   cmd: string[]
 }
 
+// ---- Obsidian executable resolution ----
+
 // ---- runObsidian ----
 
 describe("runObsidian", () => {
@@ -48,7 +51,7 @@ describe("runObsidian", () => {
 
     const result = runObsidian(["create", "path=test"])
     expect(result).toEqual({ stdout: "ok", stderr: "", exitCode: 0 })
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "create", "path=test"])
+    expect(spawnSyncSpy).toHaveBeenCalledWith(obsidianArgs(["create", "path=test"]))
     expect(spawnSyncSpy.mock.calls.length).toBeGreaterThan(0)
   })
 
@@ -57,7 +60,7 @@ describe("runObsidian", () => {
 
     const result = runObsidian(["create", "path=test"], "MyVault")
     expect(result).toEqual({ stdout: "ok", stderr: "", exitCode: 0 })
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "create", "path=test"])
+    expect(spawnSyncSpy).toHaveBeenCalledWith(obsidianArgs(["create", "path=test"], "MyVault"))
   })
 
   it("trims stdout whitespace", () => {
@@ -122,15 +125,12 @@ describe("createVaultNote", () => {
 
     const result = createVaultNote("path/to/note", "line1\nline2\nline3", "MyVault")
     expect(result).toEqual({ success: true, exitCode: 0, stdout: "ok", stderr: "" })
-    expect(spawnSyncSpy).toHaveBeenCalledWith([
-      "obsidian",
-      "vault=MyVault",
-      "create",
-      "path=path/to/note",
-      "content=line1\nline2\nline3",
-      "overwrite",
-      "silent",
-    ])
+    expect(spawnSyncSpy).toHaveBeenCalledWith(
+      obsidianArgs(
+        ["create", "path=path/to/note", "content=line1\nline2\nline3", "overwrite", "silent"],
+        "MyVault",
+      ),
+    )
   })
 
   it("returns success false on failure", () => {
@@ -171,7 +171,7 @@ describe("getVaultPath", () => {
     )
 
     getVaultPath("MyVault")
-    expect(spawnSyncSpy).toHaveBeenCalledWith(["obsidian", "vault=MyVault", "vault", "info=path"])
+    expect(spawnSyncSpy).toHaveBeenCalledWith(obsidianArgs(["vault", "info=path"], "MyVault"))
   })
 
   it("returns null on non-zero exit code", () => {

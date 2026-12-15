@@ -115,7 +115,7 @@ describe("nextCounter", () => {
     mockFolders([])
     shared.nextCounter(DATE_DIR, "MyVault")
     expect(spawnSyncSpy).toHaveBeenCalledWith([
-      "obsidian",
+      spawn.obsidianCommand(),
       "vault=MyVault",
       "folders",
       `folder=${DATE_DIR}`,

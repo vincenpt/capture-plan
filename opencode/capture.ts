@@ -14,11 +14,11 @@ import { getHarnessInfo, setHarnessInfoProvider } from "../hooks/lib/harness.ts"
 import {
   getJournalPath,
   getPlanDatePath,
-  getVaultPath,
-  nextCounter,
+  getVaultPathAsync,
+  nextCounterAsync,
 } from "../hooks/lib/obsidian.ts"
 import { SESSION_SYSTEM_PROMPT } from "../hooks/lib/prompts.ts"
-import { writeVaultState } from "../hooks/lib/session-state.ts"
+import { writeVaultStateAsync } from "../hooks/lib/session-state.ts"
 import {
   parseSessionSummaryOutput,
   type Summarizer,
@@ -228,7 +228,7 @@ export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promi
   const dateDir = getPlanDatePath(config, dateParts)
   const planDir = reuse
     ? reuse.planDir
-    : `${dateDir}/${padCounter(nextCounter(dateDir, config.vault))}-${toSlug(title)}`
+    : `${dateDir}/${padCounter(await nextCounterAsync(dateDir, config.vault))}-${toSlug(title)}`
   const planTitle = reuse ? reuse.title : title
   const harness = getHarnessInfo()
 
@@ -289,13 +289,13 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     ...(reuse ? { reuse } : {}),
   })
 
-  await writeVaultState(state, config.vault)
+  await writeVaultStateAsync(state, config.vault)
 
   const result = await writeExecutionCapture({
     sessionId: ev.sessionID,
     state,
     config,
-    vaultPath: getVaultPath(config.vault),
+    vaultPath: await getVaultPathAsync(config.vault),
     execStats: {
       filesChanged: cap.filesChanged,
       allAssistantText: cap.narrativeText,

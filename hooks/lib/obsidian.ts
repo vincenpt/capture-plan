@@ -10,9 +10,15 @@ import {
 } from "./journal-session.ts"
 import { PLAN_DIR_PATTERN } from "./path-style.ts"
 import { appendRevisionToCallout } from "./session-state.ts"
-import { runCommand, runCommandSync } from "./spawn.ts"
+import { obsidianCommand, runCommand, runCommandSync } from "./spawn.ts"
 import { ensureMdExt, escapeForObsidianAppend, formatJournalCallout, mergeTags } from "./text.ts"
 import type { Config } from "./types.ts"
+
+/** Build an Obsidian CLI argv array, optionally scoped to a vault. */
+export function obsidianArgs(args: string[], vault?: string): string[] {
+  const executable = obsidianCommand()
+  return vault ? [executable, `vault=${vault}`, ...args] : [executable, ...args]
+}
 
 /** Execute the Obsidian CLI with the given arguments, optionally scoped to a vault. */
 export function runObsidian(
@@ -20,7 +26,7 @@ export function runObsidian(
   vault?: string,
 ): { stdout: string; stderr: string; exitCode: number } {
   try {
-    const cmd = vault ? ["obsidian", `vault=${vault}`, ...args] : ["obsidian", ...args]
+    const cmd = obsidianArgs(args, vault)
     const result = runCommandSync(cmd)
     const stdout = result.stdout.trim()
     const stderr = result.stderr.trim()
@@ -45,7 +51,7 @@ export async function runObsidianAsync(
   timeoutMs: number = OBSIDIAN_ASYNC_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
-    const cmd = vault ? ["obsidian", `vault=${vault}`, ...args] : ["obsidian", ...args]
+    const cmd = obsidianArgs(args, vault)
     const proc = runCommand(cmd)
     let timer: ReturnType<typeof setTimeout> | undefined
     const watchdog = new Promise<"timeout">((resolve) => {
@@ -96,18 +102,40 @@ export function createVaultNote(
   }
 }
 
+/** Create or replace a note asynchronously for long-lived plugin processes. */
+export async function createVaultNoteAsync(
+  path: string,
+  content: string,
+  vault?: string,
+): Promise<{ success: boolean; exitCode: number; stdout: string; stderr: string }> {
+  const result = await runObsidianAsync(
+    ["create", `path=${path}`, `content=${content}`, "overwrite", "silent"],
+    vault,
+  )
+  return {
+    success: result.exitCode === 0,
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  }
+}
+
 /** Resolve the absolute filesystem path of an Obsidian vault via the CLI. */
 export function getVaultPath(vault?: string): string | null {
   try {
-    const args = vault
-      ? ["obsidian", `vault=${vault}`, "vault", "info=path"]
-      : ["obsidian", "vault", "info=path"]
+    const args = obsidianArgs(["vault", "info=path"], vault)
     const result = runCommandSync(args)
     const path = result.stdout.trim()
     return path && result.exitCode === 0 ? path : null
   } catch {
     return null
   }
+}
+
+/** Resolve a vault's absolute filesystem path asynchronously. */
+export async function getVaultPathAsync(vault?: string): Promise<string | null> {
+  const result = await runObsidianAsync(["vault", "info=path"], vault)
+  return result.stdout && result.exitCode === 0 ? result.stdout : null
 }
 
 /** List immediate child folder names under a vault folder. */
@@ -130,6 +158,35 @@ export function listVaultFolders(folderRel: string, vault?: string): string[] {
  *  Returns 1 when the folder doesn't exist or contains no numbered entries. */
 export function nextCounter(dateDirRel: string, vault?: string): number {
   const entries = listVaultFolders(dateDirRel, vault)
+  let max = 0
+  for (const entry of entries) {
+    const match = entry.match(PLAN_DIR_PATTERN)
+    if (match) {
+      const num = parseInt(match[1], 10)
+      if (num > max) max = num
+    }
+  }
+  return max + 1
+}
+
+/** List immediate child folder names asynchronously. */
+export async function listVaultFoldersAsync(folderRel: string, vault?: string): Promise<string[]> {
+  const result = await runObsidianAsync(["folders", `folder=${folderRel}`], vault)
+  if (result.exitCode !== 0) return []
+  const prefix = `${folderRel}/`
+  const depth = folderRel.split("/").length + 1
+  return result.stdout
+    .split("\n")
+    .filter((line) => {
+      if (!line?.startsWith(prefix)) return false
+      return line.split("/").length === depth
+    })
+    .map((line) => line.slice(prefix.length))
+}
+
+/** Return the next plan counter asynchronously. */
+export async function nextCounterAsync(dateDirRel: string, vault?: string): Promise<number> {
+  const entries = await listVaultFoldersAsync(dateDirRel, vault)
   let max = 0
   for (const entry of entries) {
     const match = entry.match(PLAN_DIR_PATTERN)
@@ -176,6 +233,13 @@ export function readVaultNote(pathRel: string, vault?: string): string | null {
   return result.stdout || null
 }
 
+/** Read a vault note asynchronously. */
+export async function readVaultNoteAsync(pathRel: string, vault?: string): Promise<string | null> {
+  const result = await runObsidianAsync(["read", `path=${ensureMdExt(pathRel)}`], vault)
+  if (result.exitCode !== 0) return null
+  return result.stdout || null
+}
+
 /** Read a single frontmatter property from a vault note. Returns null on failure or if the property doesn't exist. */
 export function readVaultProperty(pathRel: string, name: string, vault?: string): string | null {
   const pathWithExt = ensureMdExt(pathRel)
@@ -207,6 +271,37 @@ export function removeVaultProperty(pathRel: string, name: string, vault?: strin
   return result.exitCode === 0
 }
 
+/** Read a single frontmatter property asynchronously. */
+export async function readVaultPropertyAsync(
+  pathRel: string,
+  name: string,
+  vault?: string,
+): Promise<string | null> {
+  const pathWithExt = ensureMdExt(pathRel)
+  const result = await runObsidianAsync(
+    ["property:read", `name=${name}`, `path=${pathWithExt}`],
+    vault,
+  )
+  if (result.exitCode !== 0) return null
+  return result.stdout || null
+}
+
+/** Set a single frontmatter property asynchronously. */
+export async function setVaultPropertyAsync(
+  pathRel: string,
+  name: string,
+  value: string,
+  type: string,
+  vault?: string,
+): Promise<boolean> {
+  const pathWithExt = ensureMdExt(pathRel)
+  const result = await runObsidianAsync(
+    ["property:set", `name=${name}`, `value=${value}`, `type=${type}`, `path=${pathWithExt}`],
+    vault,
+  )
+  return result.exitCode === 0
+}
+
 /** Ensure a vault directory exists by creating and deleting a placeholder file.
  *  The Obsidian CLI `create` command creates parent directories automatically. */
 export function ensureVaultDir(dirRel: string, vault?: string): void {
@@ -223,6 +318,20 @@ export function mergeTagsOnDailyNote(newTags: string, journalPath: string, vault
   const mergedTags = mergeTags(existingTags, newTags)
   if (!mergedTags) return
   setVaultProperty(journalPath, "tags", mergedTags, "list", vault)
+}
+
+/** Read existing tags and merge new ones asynchronously. */
+export async function mergeTagsOnDailyNoteAsync(
+  newTags: string,
+  journalPath: string,
+  vault?: string,
+): Promise<void> {
+  if (!journalPath) return
+  const existingRaw = await readVaultPropertyAsync(journalPath, "tags", vault)
+  const existingTags = existingRaw ? existingRaw.split("\n").filter((l) => l.trim()) : []
+  const mergedTags = mergeTags(existingTags, newTags)
+  if (!mergedTags) return
+  await setVaultPropertyAsync(journalPath, "tags", mergedTags, "list", vault)
 }
 
 /** Build the date directory path for plans using the configured scheme. */
@@ -255,6 +364,24 @@ export function appendToJournal(content: string, journalPath: string, vault?: st
     // File doesn't exist yet — create it, then append
     runObsidian(["create", `path=${pathWithExt}`, "content= "], vault)
     runObsidian(["append", `path=${pathWithExt}`, `content=${escaped}`], vault)
+  }
+}
+
+/** Append to a journal note asynchronously, creating it when needed. */
+export async function appendToJournalAsync(
+  content: string,
+  journalPath: string,
+  vault?: string,
+): Promise<void> {
+  const pathWithExt = ensureMdExt(journalPath)
+  const escaped = escapeForObsidianAppend(content)
+  const result = await runObsidianAsync(
+    ["append", `path=${pathWithExt}`, `content=${escaped}`],
+    vault,
+  )
+  if (result.exitCode !== 0) {
+    await runObsidianAsync(["create", `path=${pathWithExt}`, "content= "], vault)
+    await runObsidianAsync(["append", `path=${pathWithExt}`, `content=${escaped}`], vault)
   }
 }
 
@@ -310,6 +437,39 @@ export function updateJournalFrontmatter(
 
   // tags: delegate to existing mergeTagsOnDailyNote
   mergeTagsOnDailyNote(props.tags, journalPath, vault)
+}
+
+/** Update journal frontmatter asynchronously for long-lived plugin processes. */
+export async function updateJournalFrontmatterAsync(
+  journalPath: string,
+  props: JournalFrontmatterProps,
+  vault?: string,
+  opts?: { incrementPlans?: boolean; incrementSessions?: boolean },
+): Promise<void> {
+  if (!journalPath) return
+  await setVaultPropertyAsync(journalPath, "type", "journal", "text", vault)
+  await setVaultPropertyAsync(journalPath, "date", props.date, "date", vault)
+  await setVaultPropertyAsync(journalPath, "day", props.day, "text", vault)
+
+  if (opts?.incrementPlans !== false) {
+    const plansRaw = await readVaultPropertyAsync(journalPath, "plans", vault)
+    const currentPlans = parseInt(plansRaw ?? "", 10) || 0
+    await setVaultPropertyAsync(journalPath, "plans", `${currentPlans + 1}`, "number", vault)
+  }
+  if (opts?.incrementSessions === true) {
+    const sessionsRaw = await readVaultPropertyAsync(journalPath, "sessions", vault)
+    const currentSessions = parseInt(sessionsRaw ?? "", 10) || 0
+    await setVaultPropertyAsync(journalPath, "sessions", `${currentSessions + 1}`, "number", vault)
+  }
+  if (props.project) {
+    const projRaw = await readVaultPropertyAsync(journalPath, "projects", vault)
+    const existingProjects = projRaw ? projRaw.split("\n").filter((l) => l.trim()) : []
+    if (!existingProjects.includes(props.project)) {
+      const merged = [...existingProjects, props.project].join(",")
+      await setVaultPropertyAsync(journalPath, "projects", merged, "list", vault)
+    }
+  }
+  await mergeTagsOnDailyNoteAsync(props.tags, journalPath, vault)
 }
 
 /** Try to append a revision to an existing callout in the journal; if the callout doesn't exist, create a new one via the Obsidian CLI. When `fallbackJournalPath` is provided, the fallback write targets that path instead of `journalPath` (used when the append target is a prior day's journal). When `sessionMarker` is provided, the callout is located marker-first (then legacy title match), the marker is stamped onto it, and a new fallback callout carries the marker; when undefined the legacy path runs unchanged. */

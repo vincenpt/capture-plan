@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 
-import { syncBases } from "../hooks/lib/bases.ts"
+import { syncBasesAsync } from "../hooks/lib/bases.ts"
 import { loadConfig } from "../hooks/lib/config.ts"
 import { setHarnessInfoProvider } from "../hooks/lib/harness.ts"
 import { setSummarizer } from "../hooks/lib/summarizer.ts"
@@ -58,10 +58,10 @@ interface PluginContext extends CorePluginContext {
 /** Sync the managed Bases, closing the gate only when a sync actually ran. A disabled or
  *  failed sync leaves the gate open so the `session.created` re-check can retry on a later
  *  session. Never throws. */
-function syncBasesOnce(config: Config): void {
+async function syncBasesOnce(config: Config): Promise<void> {
   if (basesSynced) return
   try {
-    const result = syncBases(config, BASES_DEBUG_LOG)
+    const result = await syncBasesAsync(config, BASES_DEBUG_LOG)
     if (result.synced) basesSynced = true
   } catch {
     // Leave basesSynced false so the session.created re-check can retry.
@@ -103,7 +103,7 @@ async function handleEvent(
     return
   }
   if (event.type === "session.created") {
-    syncBasesOnce(config)
+    await syncBasesOnce(config)
   }
 }
 
@@ -143,7 +143,7 @@ export default Plugin.define({
     const config = await loadConfig(ctx.location.directory)
     setHarnessInfoProvider(() => ({ harness: "opencode", version: ctx.app.version }))
     setSummarizer(makeOpenCodeSummarizer(ctx, config))
-    syncBasesOnce(config)
+    await syncBasesOnce(config)
 
     return subscribe(ctx, config)
   },

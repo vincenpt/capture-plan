@@ -93,7 +93,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
     // Extract common args
     const findArg = (prefix: string) =>
       cmd.find((a: string) => a.startsWith(prefix))?.slice(prefix.length)
-    const command = cmd.find((a: string) => !a.startsWith("obsidian") && !a.startsWith("vault="))
+    const command = cmd.find((a: string, i: number) => i > 0 && !a.startsWith("vault="))
 
     if (command === "folders") {
       const folder = findArg("folder=") ?? ""

@@ -60,7 +60,7 @@ function mockObsidianCli(): ReturnType<typeof spyOn> {
       stdout: msg,
       stderr: "",
     })
-    const args = cmd.filter((a) => a !== "obsidian" && !a.startsWith("vault="))
+    const args = cmd.slice(1).filter((a) => !a.startsWith("vault="))
     calls.push(args)
     const findArg = (prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length)
     const command = args[0]

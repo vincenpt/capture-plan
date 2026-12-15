@@ -72,7 +72,7 @@ function installFakeVault(): void {
     calls.push([...cmd])
     const arg = (prefix: string) =>
       cmd.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? undefined
-    const command = cmd.find((a) => a !== "obsidian" && !a.startsWith("vault="))
+    const command = cmd.find((a, i) => i > 0 && !a.startsWith("vault="))
     const fileOf = (p: string) => join(vaultDir, p.endsWith(".md") ? p : `${p}.md`)
     const notFound = (p: string) => spawnSyncResult({ stdout: `Error: File "${p}" not found.` })
 

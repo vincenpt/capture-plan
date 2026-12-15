@@ -24,13 +24,16 @@ import { formatSessionMarker } from "./journal-session.ts"
 import {
   appendOrCreateCallout,
   createVaultNote,
+  createVaultNoteAsync,
   getJournalPath,
   updateJournalFrontmatter,
+  updateJournalFrontmatterAsync,
 } from "./obsidian.ts"
+import { appendOrCreateCalloutAsync } from "./obsidian-async.ts"
 import { DONE_SYSTEM_PROMPT } from "./prompts.ts"
-import { upsertSessionDoc } from "./session-doc.ts"
+import { upsertSessionDoc, upsertSessionDocAsync } from "./session-doc.ts"
 import { appendEvent, formatStopText, readAndClearEvents } from "./session-events.ts"
-import { deleteVaultState } from "./session-state.ts"
+import { deleteVaultState, deleteVaultStateAsync } from "./session-state.ts"
 import { summarizeWithClaude } from "./summarizer.ts"
 import {
   debugLog,
@@ -211,7 +214,10 @@ ${fileList}
 *Duration: ${duration}*
 `
 
-  const createResult = createVaultNote(summaryPath, noteContent, config.vault)
+  const createResult =
+    state.source === "opencode"
+      ? await createVaultNoteAsync(summaryPath, noteContent, config.vault)
+      : createVaultNote(summaryPath, noteContent, config.vault)
   if (!createResult.success) {
     debugLog(
       `Failed to create summary note: stdout=${createResult.stdout} stderr=${createResult.stderr}\n`,
@@ -249,7 +255,10 @@ skill: ${inv.skill}
 
 ${contextText || "_No context captured_"}
 `
-      const skillResult = createVaultNote(skillNotePath, skillNoteContent, config.vault)
+      const skillResult =
+        state.source === "opencode"
+          ? await createVaultNoteAsync(skillNotePath, skillNoteContent, config.vault)
+          : createVaultNote(skillNotePath, skillNoteContent, config.vault)
       if (!skillResult.success) {
         debugLog(
           `Failed to create skill note: ${skillNotePath} stdout=${skillResult.stdout} stderr=${skillResult.stderr}\n`,
@@ -280,7 +289,10 @@ ${contextText || "_No context captured_"}
   let wroteTools = false
   if (toolsNoteContent) {
     const toolsNotePath = `${state.plan_dir}/tools-stats`
-    const toolsResult = createVaultNote(toolsNotePath, toolsNoteContent, config.vault)
+    const toolsResult =
+      state.source === "opencode"
+        ? await createVaultNoteAsync(toolsNotePath, toolsNoteContent, config.vault)
+        : createVaultNote(toolsNotePath, toolsNoteContent, config.vault)
     if (!toolsResult.success) {
       debugLog(
         `Failed to create tools-stats note: stdout=${toolsResult.stdout} stderr=${toolsResult.stderr}\n`,
@@ -313,7 +325,10 @@ ${contextText || "_No context captured_"}
   if (toolsLogResult) {
     // Create agent prompt files
     for (const agentFile of toolsLogResult.agentFiles) {
-      const result = createVaultNote(agentFile.path, agentFile.content, config.vault)
+      const result =
+        state.source === "opencode"
+          ? await createVaultNoteAsync(agentFile.path, agentFile.content, config.vault)
+          : createVaultNote(agentFile.path, agentFile.content, config.vault)
       if (!result.success) {
         debugLog(
           `Failed to create agent file: ${agentFile.path} stdout=${result.stdout} stderr=${result.stderr}\n`,
@@ -326,7 +341,10 @@ ${contextText || "_No context captured_"}
 
     // Create tools-log.md
     const toolsLogPath = `${state.plan_dir}/tools-log`
-    const logResult = createVaultNote(toolsLogPath, toolsLogResult.markdown, config.vault)
+    const logResult =
+      state.source === "opencode"
+        ? await createVaultNoteAsync(toolsLogPath, toolsLogResult.markdown, config.vault)
+        : createVaultNote(toolsLogPath, toolsLogResult.markdown, config.vault)
     if (!logResult.success) {
       debugLog(
         `Failed to create tools-log note: stdout=${logResult.stdout} stderr=${logResult.stderr}\n`,
@@ -349,7 +367,9 @@ ${contextText || "_No context captured_"}
     newTags,
   )
   const journalToModify = state.journal_path || journalPath
-  await appendOrCreateCallout(
+  const appendCallout =
+    state.source === "opencode" ? appendOrCreateCalloutAsync : appendOrCreateCallout
+  await appendCallout(
     state.plan_title,
     doneRevision,
     project,
@@ -361,11 +381,19 @@ ${contextText || "_No context captured_"}
     isSessionJournalEnabled(config) ? formatSessionMarker(shortSessionId(sessionId)) : undefined,
   )
 
-  updateJournalFrontmatter(
-    journalPath,
-    { date: state.date_key, day: getDayName(), project, tags: newTags },
-    config.vault,
-  )
+  if (state.source === "opencode") {
+    await updateJournalFrontmatterAsync(
+      journalPath,
+      { date: state.date_key, day: getDayName(), project, tags: newTags },
+      config.vault,
+    )
+  } else {
+    updateJournalFrontmatter(
+      journalPath,
+      { date: state.date_key, day: getDayName(), project, tags: newTags },
+      config.vault,
+    )
+  }
 
   // Build enriched stop event with execution stats
   const stopText = formatStopText({
@@ -385,7 +413,8 @@ ${contextText || "_No context captured_"}
   // Create/update session document with all back-links and flush buffered events
   const planNoteName = state.source === "skill" ? "activity" : "plan"
   const pendingEvents = readAndClearEvents(sessionId)
-  upsertSessionDoc({
+  const upsert = state.source === "opencode" ? upsertSessionDocAsync : upsertSessionDoc
+  await upsert({
     sessionId,
     session: config.session,
     vault: config.vault,
@@ -419,7 +448,11 @@ ${contextText || "_No context captured_"}
 
   // Consume the state.md marker only on full success (summary written). The harness-specific
   // re-capture watermark bookkeeping happens in the caller after this returns.
-  deleteVaultState(state.plan_dir, config.vault)
+  if (state.source === "opencode") {
+    await deleteVaultStateAsync(state.plan_dir, config.vault)
+  } else {
+    deleteVaultState(state.plan_dir, config.vault)
+  }
 
   return { summaryPath, wroteTools, wroteLog }
 }

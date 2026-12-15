@@ -4,7 +4,7 @@
 // is compared against the canonical definition and replaced when it differs,
 // discarding any manual adjustments. Users opt out via `[bases] enabled = false`.
 
-import { createVaultNote, runObsidian } from "./obsidian.ts"
+import { createVaultNote, createVaultNoteAsync, runObsidian, runObsidianAsync } from "./obsidian.ts"
 import { debugLog } from "./text.ts"
 import type { Config } from "./types.ts"
 
@@ -450,6 +450,36 @@ export function syncBases(
         if (existing === null) created.push(def.path)
       } else if (debugLogPath) {
         debugLog(`syncBases: failed to write ${def.path}\n`, debugLogPath)
+      }
+    }
+    return { synced: true, written, created }
+  } catch (err) {
+    if (debugLogPath) debugLog(`syncBases error: ${err}\n`, debugLogPath)
+    return { synced: false, written, created }
+  }
+}
+
+/** Reconcile managed Bases with awaited, timeout-bounded CLI calls. Unlike the
+ *  synchronous hook path, a CLI failure leaves the sync retryable. */
+export async function syncBasesAsync(
+  config: Config,
+  debugLogPath?: string,
+): Promise<SyncBasesResult> {
+  const written: string[] = []
+  const created: string[] = []
+  if (!config.bases.enabled) return { synced: false, written, created }
+  try {
+    for (const def of buildBaseDefinitions(config)) {
+      const existingResult = await runObsidianAsync(["read", `path=${def.path}`], config.vault)
+      const existing = existingResult.exitCode === 0 ? existingResult.stdout : null
+      if (existing !== null && existing.trim() === def.content.trim()) continue
+      const result = await createVaultNoteAsync(def.path, def.content, config.vault)
+      if (result.success) {
+        written.push(def.path)
+        if (existing === null) created.push(def.path)
+      } else {
+        if (debugLogPath) debugLog(`syncBases: failed to write ${def.path}\n`, debugLogPath)
+        return { synced: false, written, created }
       }
     }
     return { synced: true, written, created }
