@@ -217,12 +217,13 @@ Claude skill ids so Bases/capture tables stay consistent):
   `updateJournalFrontmatterAsync`, and `summarizeWithClaude` (already driven by the OpenCode
   summarizer seam).
 - In `capture.ts` `onSessionIdle`, choose the capture kind: if superpowers writes exist,
-  route through the superpowers writer (state `source: "superpowers"`, with the
-  `planStats`/`toolLogPlan` the shared `writeExecutionCapture` needs for `tools-stats`/
-  `tools-log` planning-phase columns — populated from the pre-boundary messages where
-  feasible, else omitted); otherwise the existing `source: "opencode"` path. Keep the
-  `ctx.storage` idempotency record shape extended to include whether the capture was
-  `superpowers` and retain the plan dir/title for in-place re-capture.
+  route through the superpowers writer (`source: "superpowers"` state), otherwise the
+  existing `source: "opencode"` path. A superpowers idle emits `plan.md` + `spec.md` +
+  `summary.md` in one pass (resolution #3); `planStats`/`toolLogPlan` stay `null` this pass
+  (resolution #4). If the session's `ctx.storage` record already has a `plan_dir` from a
+  prior `source: "opencode"` capture, reuse it and morph in place (resolution #5) rather
+  than allocating a new directory; otherwise allocate fresh. Extend the idempotency record
+  to carry the capture kind (`opencode` | `superpowers`) plus the retained `planDir`/`title`.
 
 ### Part 3 — Session-doc capture (Fork 2B)
 
@@ -239,12 +240,10 @@ Claude skill ids so Bases/capture tables stay consistent):
   `writeExecutionCapture` instead of `undefined`, only when `config.session.enabled`
   (otherwise pass `undefined`). Gate the session-doc upsert on `session.enabled` so docs
   are not written when the feature is off.
-- Verify during the plan: whether `writeExecutionCapture`'s session-doc upsert is already
-  gated by the caller's `sessionDocPath` or needs an explicit `session.enabled` guard in the
-  OpenCode caller (the current code passes `sessionDocPath: undefined` and the shared upsert
-  has no internal `enabled` check — the plan must confirm the exact current emission
-  behavior and correct it to "off ⇒ no doc"). This is the one place the design flags a
-  discrepancy between code and README rather than asserting it.
+- `writeExecutionCapture`'s session-doc upsert is currently ungated (confirmed by the
+  reviewer). Resolution #6 adds the `session.enabled` gate inside the shared writer, so the
+  OpenCode caller only needs to pass the stored `sessionDocPath` (and run
+  `createSessionDocAsync`) when enabled, matching "off ⇒ no doc".
 
 ### Config-cascade note
 
@@ -267,6 +266,57 @@ Claude skill ids so Bases/capture tables stay consistent):
   (same frontmatter/start event), plus idempotency.
 - `bun check` clean per the repo standards.
 
+## Builder-check resolutions
+
+A reviewer raised five plan-blocking questions; all are resolved below. Items marked
+**[my call]** are decisions the author made and can veto while reading.
+
+1. **Async/sync branching key.** `writeExecutionCapture` selects the async CLI variants on
+   `state.source === "opencode"`, so a `source: "superpowers"` OpenCode state would hit the
+   blocking sync path. **[my call]** Key the async-vs-sync selection on
+   `state.harness === "opencode"` instead (provenance already keys on `harness`), and keep
+   note-shape semantics (summary `plan:` link, session-doc `plans` back-link) keyed on
+   `state.source`. Safe: Claude is `harness: "claude"` (sync, unchanged), today's OpenCode is
+   `harness: "opencode"` + `source: "opencode"` (async, unchanged); only the new
+   superpowers+opencode combination changes, to the correct async path.
+
+2. **Skill/tool registration API + invocation UX.** `ctx.skill.transform` and
+   `ctx.tool.transform` exist on `@opencode/plugin` (V2 server API); the plugin simply hasn't
+   used them. Transform-registered skills are advertised to the model and loaded by the
+   `skill` tool by ID, and a user invokes one by mentioning `@<skill-id>`. There is no
+   Claude-style `/name <arg>` syntax: "arguments" (`on`/`off`/toggle) ride in the user's
+   prompt text next to the `@session` mention and the skill body tells the model how to read
+   them. Tool exposure is governed by normal `permissions` (`action: tool`); no extra scoping
+   is needed beyond choosing `codemode`.
+
+3. **Superpowers capture lifecycle. [my call]** A single idle that detects superpowers writes
+   *and* execution activity emits `plan.md` + `spec.md` + `summary.md` together, mirroring
+   Claude's superpowers-at-Stop behavior (superpowers has no two-phase plan/summary split).
+
+4. **Planning-phase columns. [my call, scope]** Leave `planStats` / `toolLogPlan` `null` this
+   pass — the `tools-stats` / `tools-log` planning columns stay omitted for OpenCode
+   superpowers. Populating them needs `ingest.ts` to retain per-message positions for a
+   boundary split; defer to a follow-up.
+
+5. **Morph-in-place. [my call, data-correctness]** If a session was already captured as
+   `source: "opencode"` (execution-only) and later writes a superpowers file, reuse the same
+   directory — add `plan.md`/`spec.md`, rewrite the summary with a `plan:` link, add the plan
+   callout — instead of opening a second directory. Consistent with the existing in-place
+   re-capture machinery.
+
+6. **Session-doc guard placement. [my call, notable]** Add the `config.session.enabled` gate
+   inside `writeExecutionCapture`'s doc upsert (the docstring already says "caller must
+   check"; the shared writer currently honors it inconsistently). This also corrects the
+   Claude path, which today emits a doc even when disabled — a latent bug against the
+   documented opt-in. If a zero-Claude-change requirement exists instead, gate via a new
+   opt-out field on `ExecutionCaptureInput`; default to the shared guard.
+
+7. **Session-doc creation trigger. [my call]** Create the doc at `session.created` when the
+   session's directory and `session.enabled` are resolvable from the event; if the `created`
+   payload doesn't reliably carry the directory, fall back to lazy creation on the first
+   `session.idle` (where `directory` is already available). Exact payload fields are a
+   plan-time verification item.
+
 ## Left to the builder
 
 - The exact `Session.Info` field for a session's working directory (currently assumed to
@@ -280,11 +330,13 @@ Claude skill ids so Bases/capture tables stay consistent):
   implemented in `opencode/`. Recommend: keep Claude's `capture-done.ts` untouched, sketch
   the `opencode/` writer to reuse `lib/` leaf helpers (the pattern `buildOpencodeState`
   already establishes), and extract a shared helper later if duplication becomes real.
-- Whether `planStats`/`toolLogPlan` for superpowers captures are populated from pre-boundary
-  OpenCode messages in this pass (so `tools-stats`/`tools-log` show a planning column) or
-  left null and filled later.
+- (Settled — resolution #4) `planStats`/`toolLogPlan` for OpenCode superpowers are deferred;
+  no longer a builder decision, but the plan should leave a clear seam for the follow-up.
 
 ## Open questions (for the author, if not already settled)
 
-None outstanding for scope; the two forks are decided. Any new question arising from the
-builder check will be brought back before implementation.
+None outstanding. The builder check surfaced five plan-blocking questions; all were resolved
+in "Builder-check resolutions" without needing the author (no wrong-guess-risks that only the
+author could settle). The author should review the three "notable" calls there (#5
+morph-in-place, #6 shared session-doc guard affecting the Claude path, #7 lazy-create
+fallback) while reading.
