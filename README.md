@@ -62,7 +62,7 @@ Claude/Sessions/
 1. Add the marketplace:
 
    ```sh
-   claude plugin marketplace add kriswill/capture-plan
+   claude plugin marketplace add vincenpt/capture-plan
    ```
 
 2. Install the plugin:
@@ -81,7 +81,7 @@ Claude/Sessions/
        "kriswill": {
          "source": {
            "source": "github",
-           "repo": "kriswill/capture-plan"
+           "repo": "vincenpt/capture-plan"
          }
        }
      },
@@ -119,15 +119,16 @@ rm /tmp/capture-plan-debug.log /tmp/capture-done-debug.log
 
 ### Install
 
-Add the plugin to your project's `opencode.json`:
+See [docs/opencode-install.md](docs/opencode-install.md) for the full guide. The npm package is not published yet, so install from a local checkout today — clone the whole repo, `bun install`, then point `opencode.json` at the `opencode/` subdirectory:
 
-```json
+```jsonc
 {
-  "plugins": ["capture-plan-opencode"]
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "/absolute/path/to/capture-plan/opencode" }
+  ]
 }
 ```
-
-To run from a local checkout instead, list the plugin file's path in the same array (for example a file under `.opencode/plugins/`).
 
 ### What gets captured
 

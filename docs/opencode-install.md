@@ -1,0 +1,106 @@
+# Installing capture-plan-opencode
+
+`capture-plan-opencode` is the OpenCode server plugin for [capture-plan](../README.md). It captures OpenCode sessions into the **same** Obsidian vault as the Claude Code plugin — execution `summary.md`, `tools-stats.md`, `tools-log.md`, and a daily-journal entry — under the same configured paths, with `harness: opencode` / `oc_version` frontmatter so the two harnesses stay distinguishable in Obsidian Bases.
+
+It does **not** capture plan notes (OpenCode has no `ExitPlanMode`), `spec.md`, or subagent notes.
+
+## Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| OpenCode V2 | Plugins load through `opencode.json` `plugins`. |
+| Obsidian CLI | Same as the Claude Code path: `obsidian` on `PATH`, a vault the CLI can see (`obsidian vaults`). All vault writes go through it. |
+| Summarization model | A provider OpenCode can call. Defaults to OpenRouter `deepseek-v4.1-flash`; override via `summarize_model`. |
+| **Not** needed | No Bun runtime, no `claude` CLI, no `~/.claude` — summarization uses OpenCode's own `ctx.experimental.generate.text`. |
+
+## Install
+
+Only the **local-checkout** method works today. There is no published npm package yet.
+
+### Local checkout (current)
+
+The plugin imports its shared core via `../hooks/lib/*.ts` (one directory up), so you install the **whole capture-plan repository**, not just the `opencode/` folder.
+
+1. Clone and install dependencies:
+
+   ```sh
+   git clone https://github.com/vincenpt/capture-plan.git capture-plan
+   cd capture-plan
+   bun install      # makes `smol-toml` resolvable by the shared config loader
+   ```
+
+2. Point OpenCode at the plugin. Add it to your project `opencode.json` (or global `~/.config/opencode/opencode.json`):
+
+   ```jsonc
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "plugins": [
+       { "package": "/absolute/path/to/capture-plan/opencode" }
+     ]
+   }
+   ```
+
+   `package` may be a relative path, an absolute path, or a `file:///` URL — but it must be the `opencode/` subdirectory, and the parent checkout must remain in place.
+
+3. Reload OpenCode (`/reload`), or restart it. Config changes load live; the plugin picks it up without a manual restart.
+
+### npm package (not yet available)
+
+When `capture-plan-opencode` is published, install simply:
+
+```jsonc
+{
+  "plugins": ["capture-plan-opencode"]
+}
+```
+
+This does not work today — the package is unpublished.
+
+## Configure
+
+The plugin reads the same 3-layer config cascade as the Claude Code plugin, with an extra project-local layer. Highest priority wins:
+
+1. `.opencode/capture-plan.toml` (project local — **this one is specific to OpenCode**)
+2. `.claude/capture-plan.toml` (project local)
+3. `~/.config/capture-plan/config.toml` (user global; on Windows `%LOCALAPPDATA%\capture-plan\config.toml`)
+4. `capture-plan.toml` (plugin default)
+
+The only required key is `vault` — the Obsidian vault name. Create `.opencode/capture-plan.toml` in your project:
+
+```toml
+# Obsidian vault name (run `obsidian vaults` to list yours)
+vault = "Personal"
+
+# Summarization model, as `providerID/modelID`. Default:
+# summarize_model = "openrouter/deepseek/deepseek-v4.1-flash-1017"
+
+# Optional: override plan/journal paths and date schemes (same schema as the Claude plugin).
+# [plan]
+# path = "Claude/Plans"
+# date_scheme = "calendar"
+# [journal]
+# path = "Journal"
+# date_scheme = "calendar"
+```
+
+- `summarize_model` is split on the first `/` into `providerID` + `modelID` (the remainder keeps its own `/`), then passed to `ctx.experimental.generate.text`. It must reference a provider OpenCode can resolve.
+- `[bases]` management runs once per plugin process; the managed Bases views are shared with the Claude plugin.
+
+## Verify
+
+1. Open a project with the plugin and a `.opencode/capture-plan.toml` that sets `vault`.
+2. Run a trivial edit so the session actually does work ("add a blank line to README and commit").
+3. Let the session go idle (the capture fires on `session.idle` / `session.execution.succeeded`).
+4. Check the vault: under `<vault>/<plan.path>/<date>/<counter>-<slug>/` you should see `summary.md`, `tools-stats.md`, `tools-log.md` (no `plan.md`), and a "done" entry in today's journal. The summary's frontmatter should read `type: summary`, `harness: opencode`, `oc_version: "<version>"`, and `source: opencode`.
+
+## Troubleshooting
+
+- **Bases failing to sync:** failures are written to a debug log at `<os.tmpdir()>/capture-opencode-debug.log` (`%TEMP%\capture-opencode-debug.log` on Windows, `/tmp/…` on macOS/Linux).
+- **No notes appear:** confirm the `vault` name matches `obsidian vaults`, and that the plugin actually loaded — check OpenCode's logs for a `[capture-plan]` line or the plugin in its plugin list.
+- **Wrong model / missing summaries:** generator failures fall back to text extraction (the same safety net as the Claude path); confirm `summarize_model` names a provider OpenCode can call.
+
+## Current limitations
+
+- **Message-shape assumption:** the session-message mapping is built against the OpenCode V2 schema (reasoned, defensively-parsed) but has not been validated against a live `ctx.session.context()` dump. If a field differs, only `opencode/ingest.ts` needs adjusting.
+- **Idempotency is message-count based:** edits that don't change the message count within an already-captured turn are not re-captured until the message count changes.
+- **`@opencode/plugin` is pinned `"latest"`** in `opencode/package.json`; pin a range before publishing.
