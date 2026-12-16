@@ -5,7 +5,9 @@
 // harness-identity and summarizer seams, syncs the managed Bases once, and routes
 // session events onto the orchestrator (onSessionIdle) and creates the per-session document
 // on `session.created`. All vault work for one session runs on a per-session promise chain
-// (`enqueueForSession`) so the shared event loop never awaits the Obsidian CLI. No capture
+// (`enqueueForSession`) so the shared event loop never awaits the Obsidian CLI; the captures
+// themselves additionally run one at a time on a process-wide lane (`runOnCaptureLane`)
+// because they share the daily journal and plan counter. No capture
 // business logic lives here — that stays in capture.ts.
 
 import { tmpdir } from "node:os"
@@ -62,6 +64,23 @@ function enqueueForSession(sessionID: string, task: () => Promise<void>): void {
       if (sessionChains.get(sessionID) === tail) sessionChains.delete(sessionID)
     })
   sessionChains.set(sessionID, tail)
+}
+
+/** Tail of the process-wide capture lane. Every `onSessionIdle` capture runs here, one at a
+ *  time across ALL sessions: captures read-modify-write shared vault state (the daily
+ *  journal's callouts and frontmatter, the plan-directory counter) across awaited CLI calls,
+ *  and the summarizer seam is module-global. Session-doc creation stays off the lane, so a
+ *  hung doc creation for one session never blocks another session's capture; each CLI call's
+ *  watchdog bounds how long a capture can hold the lane. */
+let captureLane: Promise<void> = Promise.resolve()
+
+/** Run `task` after every capture already on the lane. The returned promise settles with the
+ *  task (rejections reach the caller's session chain for logging), while the lane itself
+ *  swallows them so one failed capture never poisons later ones. */
+function runOnCaptureLane(task: () => Promise<void>): Promise<void> {
+  const run = captureLane.then(task)
+  captureLane = run.catch(() => {})
+  return run
 }
 
 /** One server event yielded by `ctx.event.subscribe()`. In OpenCode 2.x every event is an
@@ -179,7 +198,7 @@ function handleEvent(ctx: PluginContext, config: Config, event: OpencodeEvent): 
       const target = await resolveSessionTarget(ctx, sessionID)
       if (target.isChild) return
       const directory = target.directory ?? readEventDirectory(event) ?? ctx.location.directory
-      await onSessionIdle(ctx, { sessionID, directory })
+      await runOnCaptureLane(() => onSessionIdle(ctx, { sessionID, directory }))
     })
     return
   }

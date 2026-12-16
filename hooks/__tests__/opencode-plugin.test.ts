@@ -95,6 +95,9 @@ interface PluginDefinition {
 const contextCalls: string[] = []
 const loadConfigDirs: (string | undefined)[] = []
 let failNextContext = false
+/** Per-session gates: `session.context` for that session waits on its gate (after recording
+ *  the call), so a test can hold a capture open. */
+const contextGates = new Map<string, Promise<void>>()
 const queue = makeEventQueue()
 
 /** A `SessionInfo` as `ctx.session.get` returns it in @opencode/client 2.5.1. */
@@ -166,6 +169,8 @@ const ctx = {
     },
     context: async ({ sessionID }: { sessionID: string }) => {
       contextCalls.push(sessionID)
+      const gate = contextGates.get(sessionID)
+      if (gate) await gate
       if (failNextContext) {
         failNextContext = false
         throw new Error("context unavailable")
@@ -324,6 +329,25 @@ describe("opencode plugin entrypoint", () => {
     await queue.push({ type: "session.execution.succeeded", sessionID: "ses_a" })
     await settle()
     expect(contextCalls.length).toBe(before)
+  })
+
+  it("serializes different sessions' captures on one process-wide lane", async () => {
+    const gate = deferred<void>()
+    contextGates.set("ses_a", gate.promise)
+    const before = contextCalls.length
+    try {
+      await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+      await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_b" }))
+      await settle()
+      // ses_a's capture is still running: ses_b's capture must not have started.
+      expect(contextCalls.slice(before)).toEqual(["ses_a"])
+    } finally {
+      // Always release ses_a so a failure here cannot wedge later tests' captures.
+      contextGates.delete("ses_a")
+      gate.resolve()
+    }
+    await settle()
+    expect(contextCalls.slice(before)).toEqual(["ses_a", "ses_b"])
   })
 
   it("keeps consuming events after a handler throws", async () => {
