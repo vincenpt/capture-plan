@@ -4,9 +4,10 @@
 import { findActiveSession, findTranscriptPath, loadConfig } from "./lib/config.ts"
 import { formatDuration } from "./lib/dates.ts"
 import { readEvents } from "./lib/session-events.ts"
+import { buildTranscriptSection, type SessionTranscriptSection } from "./lib/session-print.ts"
 import { getProjectName, shortSessionId } from "./lib/text.ts"
 import { readContextHintFull } from "./shared.ts"
-import { collectTranscriptStats, parseTranscript, type TranscriptStats } from "./transcript.ts"
+import { collectTranscriptStats, parseTranscript } from "./transcript.ts"
 
 /** Output shape for the session-print skill. */
 interface SessionPrintOutput {
@@ -28,47 +29,8 @@ interface SessionPrintOutput {
     compactions: number
     subagentLaunches: number
   }
-  transcript: {
-    turns: number
-    tokens: {
-      input: number
-      output: number
-      cacheRead: number
-      cacheCreate: number
-      total: number
-    }
-    peakTurnContext: number
-    subagentCount: number
-    tools: Array<{ name: string; calls: number; errors: number }>
-    mcpServers: Array<{ name: string; tools: string[]; calls: number }>
-    totalToolCalls: number
-    totalErrors: number
-  } | null
+  transcript: SessionTranscriptSection | null
   error: string | null
-}
-
-/** Build transcript stats section from the JSONL transcript file. */
-function buildTranscriptSection(stats: TranscriptStats): SessionPrintOutput["transcript"] {
-  return {
-    turns: stats.tools.reduce((sum, t) => sum + t.calls, 0) > 0 ? stats.tools.length : 0,
-    tokens: {
-      input: stats.tokens.input,
-      output: stats.tokens.output,
-      cacheRead: stats.tokens.cache_read,
-      cacheCreate: stats.tokens.cache_create,
-      total:
-        stats.tokens.input +
-        stats.tokens.output +
-        stats.tokens.cache_read +
-        stats.tokens.cache_create,
-    },
-    peakTurnContext: stats.peakTurnContext,
-    subagentCount: stats.subagentCount,
-    tools: stats.tools.map((t) => ({ name: t.name, calls: t.calls, errors: t.errors })),
-    mcpServers: stats.mcpServers.map((s) => ({ name: s.name, tools: s.tools, calls: s.calls })),
-    totalToolCalls: stats.totalToolCalls,
-    totalErrors: stats.totalErrors,
-  }
 }
 
 /** Emit an error result and exit. */
@@ -141,7 +103,7 @@ for (const event of events) {
 }
 
 // Try to load transcript stats
-let transcriptSection: SessionPrintOutput["transcript"] = null
+let transcriptSection: SessionTranscriptSection | null = null
 let durationMs = 0
 
 // Prefer transcript_path from hint (written by SessionStart), fall back to path discovery
