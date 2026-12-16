@@ -10,8 +10,10 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import * as obsidian from "../lib/obsidian.ts"
 import {
   createSessionDoc,
+  createSessionDocAsync,
   parseSessionJournalFields,
   relocateSessionDoc,
   type SessionJournalFields,
@@ -614,5 +616,118 @@ describe("session journal fields", () => {
       host: "",
       first_prompt_at: "",
     })
+  })
+})
+
+describe("session doc harness provenance", () => {
+  const OC_OPTS = {
+    sessionId: "ses_abc",
+    session: defaultSession(),
+    project: "my-app",
+    started: "2026-12-16T21:14:17.000Z",
+    model: "openrouter/anthropic/claude-opus-4-6",
+    harness: "opencode" as const,
+    ocVersion: "2.5.1",
+  }
+  const DOC_PATH = `${SESSION_PATH}/my-app/001-ses_abc`
+
+  /** Spy the async obsidian exports; `store` holds the note the fake vault serves and receives creates. */
+  function spyAsyncVault(store: { existing: string | null; created: string[] }) {
+    const spies = [
+      spyOn(obsidian, "getVaultPathAsync").mockResolvedValue(null),
+      spyOn(obsidian, "readVaultNoteAsync").mockImplementation(async () => store.existing),
+      spyOn(obsidian, "createVaultNoteAsync").mockImplementation(async (_p, content) => {
+        store.created.push(content)
+        store.existing = content
+        return { success: true, exitCode: 0, stdout: "", stderr: "" }
+      }),
+    ]
+    return () => {
+      for (const s of spies) s.mockRestore()
+    }
+  }
+
+  it("creates an OpenCode session doc with harness, oc_version and a start event", async () => {
+    const store = { existing: null as string | null, created: [] as string[] }
+    const restore = spyAsyncVault(store)
+    try {
+      const result = await createSessionDocAsync(OC_OPTS)
+      expect(result).toBe(DOC_PATH)
+    } finally {
+      restore()
+    }
+    const content = store.created[0]
+    expect(content).toContain('harness: opencode\noc_version: "2.5.1"')
+    expect(content).not.toContain("cc_version")
+    expect(content).toContain('started: "2026-12-16T21:14:17.000Z"')
+    expect(content).toContain("`start` —")
+  })
+
+  it("returns null without writing when the doc already exists", async () => {
+    const store = {
+      existing: "---\nsession_id: ses_abc\n---\n" as string | null,
+      created: [] as string[],
+    }
+    const restore = spyAsyncVault(store)
+    try {
+      expect(await createSessionDocAsync(OC_OPTS)).toBeNull()
+    } finally {
+      restore()
+    }
+    expect(store.created).toHaveLength(0)
+  })
+
+  it("keeps oc_version and harness through an async upsert", async () => {
+    const store = { existing: null as string | null, created: [] as string[] }
+    const restore = spyAsyncVault(store)
+    try {
+      await createSessionDocAsync(OC_OPTS)
+      const ok = await upsertSessionDocAsync({
+        sessionId: "ses_abc",
+        session: defaultSession(),
+        project: "my-app",
+        sessionDocPath: DOC_PATH,
+        events: [{ ts: "2026-12-16T21:15:00.000Z", type: "stop" }],
+      })
+      expect(ok).toBe(true)
+    } finally {
+      restore()
+    }
+    const content = store.created[1]
+    expect(content).toContain("harness: opencode")
+    expect(content).toContain('oc_version: "2.5.1"')
+    expect(content).not.toContain("cc_version")
+  })
+
+  it("leaves Claude session docs byte-identical", () => {
+    createSessionDoc({
+      sessionId: "aabb1122-0000-0000-0000-000000000000",
+      session: defaultSession(),
+      project: "my-app",
+      started: "2026-04-05T10:00:00Z",
+      ccVersion: "2.1.0",
+    })
+    const content = readFileSync(join(tempDir, `${SESSION_PATH}/my-app/001-aabb1122.md`), "utf8")
+    expect(content).not.toContain("harness:")
+    expect(content).toContain('cc_version: "2.1.0"')
+  })
+
+  it("carries harness and oc_version through relocation", () => {
+    const oldPath = `${SESSION_PATH}/no-project/001-ses_abc`
+    const oldFile = join(tempDir, `${oldPath}.md`)
+    mkdirSync(join(oldFile, ".."), { recursive: true })
+    writeFileSync(
+      oldFile,
+      '---\ntype: session\nsession_id: "ses_abc"\nstarted: "2026-12-16T21:14:17.000Z"\nharness: opencode\noc_version: "2.5.1"\nmode: normal\n---\n# Session Log\n\n## Events\n\n',
+    )
+    const newPath = relocateSessionDoc({
+      oldDocPath: oldPath,
+      newProject: "my-app",
+      session: defaultSession(),
+    })
+    expect(newPath).not.toBeNull()
+    const content = readFileSync(join(tempDir, `${newPath}.md`), "utf8")
+    expect(content).toContain('harness: opencode\noc_version: "2.5.1"')
+    expect(content).not.toContain("cc_version")
   })
 })

@@ -3,6 +3,7 @@
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import { updateContextHint } from "./config.ts"
+import type { HarnessName } from "./harness.ts"
 import {
   createVaultNote,
   createVaultNoteAsync,
@@ -111,6 +112,10 @@ export interface CreateSessionDocOpts {
   started: string
   model?: string
   ccVersion?: string
+  /** Capturing harness; "opencode" swaps `cc_version` for `harness: opencode` + `oc_version`. Omitted ⇒ Claude (no `harness:` line). */
+  harness?: HarnessName
+  /** OpenCode version, written as `oc_version` when `harness === "opencode"`. */
+  ocVersion?: string
 }
 
 /** Journal-entry record stored in a session doc's frontmatter. */
@@ -153,6 +158,8 @@ interface SessionFmFields {
   model?: string
   contextWindow?: number
   ccVersion?: string
+  harness?: HarnessName
+  ocVersion?: string
   mode: string
   journal?: SessionJournalFields
 }
@@ -213,7 +220,7 @@ export function parseSessionJournalFields(content: string): SessionJournalFields
   return fmMatch ? parseJournalFromFm(fmMatch[1]) : null
 }
 
-/** Format the session-doc frontmatter header lines (type, id, project, started/date, normalized model + context_window, cc_version, mode). */
+/** Format the session-doc frontmatter header lines (type, id, project, started/date, normalized model + context_window, cc_version or harness/oc_version, mode). */
 function formatSessionFmLines(f: SessionFmFields): string[] {
   const lines: string[] = []
   lines.push("type: session")
@@ -228,7 +235,12 @@ function formatSessionFmLines(f: SessionFmFields): string[] {
     const cap = f.contextWindow ?? parseModelContextCap(f.model)
     if (cap) lines.push(`context_window: ${cap}`)
   }
-  if (f.ccVersion) lines.push(`cc_version: "${f.ccVersion}"`)
+  if (f.harness === "opencode") {
+    lines.push("harness: opencode")
+    if (f.ocVersion) lines.push(`oc_version: "${f.ocVersion}"`)
+  } else if (f.ccVersion) {
+    lines.push(`cc_version: "${f.ccVersion}"`)
+  }
   lines.push(`mode: ${f.mode}`)
   if (f.journal) lines.push(...formatJournalLines(f.journal))
   return lines
@@ -298,24 +310,41 @@ export function createSessionDoc(opts: CreateSessionDocOpts): string | null {
   const existing = readVaultNote(docPath, opts.vault)
   if (existing) return null
 
+  const content = buildNewSessionDocContent(opts)
+  const result = createVaultNote(docPath, content, opts.vault)
+  return result.success ? docPath : null
+}
+
+/** Async mirror of createSessionDoc for the OpenCode plugin: awaited, timeout-bounded CLI calls and no sync spawn. Returns the doc path on success, null on failure or if the doc already exists. */
+export async function createSessionDocAsync(opts: CreateSessionDocOpts): Promise<string | null> {
+  const projectSlug = toSlug(opts.project || FALLBACK_PROJECT)
+  const docPath = await resolveSessionDocPathAsync(
+    opts.session.path,
+    opts.sessionId,
+    projectSlug,
+    opts.vault,
+  )
+  const existing = await readVaultNoteAsync(docPath, opts.vault)
+  if (existing) return null
+
+  const result = await createVaultNoteAsync(docPath, buildNewSessionDocContent(opts), opts.vault)
+  return result.success ? docPath : null
+}
+
+/** Build the initial session-doc content: frontmatter plus the `start` event. */
+function buildNewSessionDocContent(opts: CreateSessionDocOpts): string {
   const fmLines = formatSessionFmLines({
     sessionId: opts.sessionId,
     project: opts.project,
     started: opts.started,
     model: opts.model,
     ccVersion: opts.ccVersion,
+    harness: opts.harness,
+    ocVersion: opts.ocVersion,
     mode: "normal",
   })
-
-  const startEvent: SessionEvent = {
-    ts: opts.started,
-    type: "start",
-  }
-
-  const content = `---\n${fmLines.join("\n")}\n---\n# Session Log\n\n## Events\n\n${formatEventLine(startEvent)}\n`
-
-  const result = createVaultNote(docPath, content, opts.vault)
-  return result.success ? docPath : null
+  const startEvent: SessionEvent = { ts: opts.started, type: "start" }
+  return `---\n${fmLines.join("\n")}\n---\n# Session Log\n\n## Events\n\n${formatEventLine(startEvent)}\n`
 }
 
 /** Create or update a session document in the vault, accumulating back-links to plans, summaries, and tool notes. Caller must check session.enabled before calling. */
@@ -347,6 +376,8 @@ export function upsertSessionDoc(opts: UpsertSessionDocOpts): boolean {
     model: ex?.model,
     contextWindow: ex?.contextWindow,
     ccVersion: ex?.ccVersion,
+    harness: ex?.harness,
+    ocVersion: ex?.ocVersion,
     mode,
     journal: opts.journal ?? ex?.journal ?? undefined,
   })
@@ -394,6 +425,8 @@ export async function upsertSessionDocAsync(opts: UpsertSessionDocOpts): Promise
     model: ex?.model,
     contextWindow: ex?.contextWindow,
     ccVersion: ex?.ccVersion,
+    harness: ex?.harness,
+    ocVersion: ex?.ocVersion,
     mode: opts.mode ?? ex?.mode ?? "normal",
     journal: opts.journal ?? ex?.journal ?? undefined,
   })
@@ -427,6 +460,8 @@ function parseFrontmatterMeta(fm: string): {
   model?: string
   contextWindow?: number
   ccVersion?: string
+  harness?: HarnessName
+  ocVersion?: string
   mode?: string
 } {
   const get = (key: string) => {
@@ -441,6 +476,8 @@ function parseFrontmatterMeta(fm: string): {
     model: get("model"),
     contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined,
     ccVersion: get("cc_version"),
+    harness: get("harness") === "opencode" ? "opencode" : undefined,
+    ocVersion: get("oc_version"),
     mode: get("mode"),
   }
 }
@@ -497,6 +534,8 @@ export function relocateSessionDoc(opts: RelocateSessionDocOpts): string | null 
   const started = target?.started ?? old.started
   const model = target?.model ?? old.model
   const ccVersion = target?.ccVersion ?? old.ccVersion
+  const harness = target?.harness ?? old.harness
+  const ocVersion = target?.ocVersion ?? old.ocVersion
   const mode = target?.mode ?? old.mode ?? "normal"
   const plans = mergeLinks(target?.plans ?? [], old.plans)
   const summaries = mergeLinks(target?.summaries ?? [], old.summaries)
@@ -513,6 +552,8 @@ export function relocateSessionDoc(opts: RelocateSessionDocOpts): string | null 
     model,
     contextWindow: target?.contextWindow ?? old.contextWindow,
     ccVersion,
+    harness,
+    ocVersion,
     mode,
     journal: target?.journal ?? old.journal ?? undefined,
   })
