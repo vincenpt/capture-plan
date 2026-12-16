@@ -355,6 +355,11 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     })
   }
 
+  // `messageCount === 0` with a non-superpowers kind is a fresh capture or a pinned retry of a
+  // failed first opencode capture: its directory is not in the journal count yet. A stored
+  // superpowers kind means the plan writer already counted the directory.
+  const uncounted = (stored?.messageCount ?? 0) === 0 && stored?.kind !== "superpowers"
+
   await writeVaultStateAsync(state, config.vault)
 
   const result = await writeExecutionCapture({
@@ -384,8 +389,10 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     // Count the directory in the journal only on its first successful capture: a later
     // re-capture (watermark > 0) rewrites a directory the journal already counted, while a
     // retry after a failed first attempt (pinned dir, watermark still 0) has not been counted.
-    // A superpowers directory is counted by the plan writer (`incrementPlans: !reuse`), never here.
-    incrementPlans: kind === "opencode" && (stored?.messageCount ?? 0) === 0,
+    // A fresh superpowers directory is counted by the plan writer (`incrementPlans: !reuse`),
+    // never here. But a pinned, never-counted opencode directory (first summary failed) that
+    // morphs into superpowers was reused by the writer (no count), so it is counted here.
+    incrementPlans: uncounted && (kind === "opencode" || reuse !== undefined),
   })
   if (result === null) {
     // Summary write failed: the shared writer keeps `state.md` as the durable retry

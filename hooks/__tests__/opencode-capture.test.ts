@@ -681,6 +681,42 @@ describe("onSessionIdle — superpowers routing", () => {
     expect((storage.get("oc-capture:oc-sp-4") as { kind?: string }).kind).toBe("opencode")
   })
 
+  it("counts a pinned, never-counted opencode directory once when it morphs into superpowers", async () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("do it"),
+      v2Assistant([
+        v2Tool("edit", { path: "C:\\repo\\src\\a.ts", oldString: "a", newString: "b" }),
+      ]),
+    ]
+    const { ctx, storage } = makePluginStub(() => messages)
+    let failSummary = true
+    const { restore } = installRecorder(
+      (cmd) =>
+        failSummary &&
+        cmd.includes("create") &&
+        cmd.some((a) => a.startsWith("path=") && a.endsWith("/summary")),
+    )
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const journalSpy = spyOn(obsidianModule, "updateJournalFrontmatterAsync")
+
+    const ev = { sessionID: "oc-sp-6", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    const pinned = storage.get("oc-capture:oc-sp-6") as { messageCount: number; kind?: string }
+    expect(pinned.messageCount).toBe(0)
+    expect(pinned.kind).toBe("opencode")
+    expect(incrementFlags(journalSpy)).toEqual([])
+
+    failSummary = false
+    messages.push(planWriteTurn(CREATE + 5_000))
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    // [plan writer on the reused dir (no count), execution writer (counts the dir once)].
+    expect(incrementFlags(journalSpy)).toEqual([false, true])
+    expect((storage.get("oc-capture:oc-sp-6") as { kind?: string }).kind).toBe("superpowers")
+  })
+
   it("keeps kind and spWriteCount through a failed summary and retries without rewriting the plan", async () => {
     const messages = [v2User("plan it"), planWriteTurn()]
     const { ctx, storage } = makePluginStub(() => messages)
