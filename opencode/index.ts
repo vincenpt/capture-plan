@@ -24,13 +24,10 @@ import {
 /** Debug-log path for base-management failures (written to the OS temp dir). */
 const BASES_DEBUG_LOG = join(tmpdir(), "capture-opencode-debug.log")
 
-/** Event types that drive an OpenCode capture (idle/succeeded) or a Bases re-check
- *  (created). */
-const CAPTURE_EVENT_TYPES: string[] = [
-  "session.idle",
-  "session.execution.succeeded",
-  "session.created",
-]
+/** Event types that drive an OpenCode capture (execution succeeded) or a Bases re-check
+ *  (created). The deprecated `session.idle` is not subscribed: every completed run also
+ *  emits `session.execution.succeeded`, so listening to both captured each run twice. */
+const CAPTURE_EVENT_TYPES: string[] = ["session.execution.succeeded", "session.created"]
 
 /** True once the managed Bases have been synced for this plugin process. */
 let basesSynced = false
@@ -39,9 +36,9 @@ let basesSynced = false
  *  early `session.created`) never run two reconciliations against the vault at once. */
 let basesSyncInFlight: Promise<void> | null = null
 
-/** One server event yielded by `ctx.event.subscribe()`. Payload fields may be present
- *  top-level or nested under `properties` depending on the OpenCode version, so every
- *  read goes through {@link readEventString}. */
+/** One server event yielded by `ctx.event.subscribe()`. In OpenCode 2.x every event is an
+ *  envelope `{ id, created, type, location?: { directory }, data: { … } }` with the payload
+ *  under `data`; reads stay structurally guarded rather than trusting the shape. */
 interface OpencodeEvent {
   type: string
   [key: string]: unknown
@@ -53,10 +50,13 @@ interface EventContext {
 }
 
 /** Full OpenCode plugin context for this entrypoint: the minimal capture-core view plus
- *  the `location` and `event` domains the wiring consumes. */
+ *  the `location` and `event` domains and the `session.get` lookup the wiring consumes. */
 interface PluginContext extends CorePluginContext {
   location: { directory: string }
   event: EventContext
+  session: CorePluginContext["session"] & {
+    get(opts: { sessionID: string }): Promise<unknown>
+  }
 }
 
 /** Sync the managed Bases, closing the gate only when a sync actually ran. A disabled or
@@ -78,25 +78,48 @@ function syncBasesOnce(config: Config): Promise<void> {
   return basesSyncInFlight
 }
 
-/** Read a string field from an event, checking both the top level and `properties`. */
-function readEventString(event: OpencodeEvent, key: string): string | null {
-  const direct = event[key]
-  if (typeof direct === "string" && direct.trim()) return direct.trim()
-  const props = event.properties
-  if (typeof props === "object" && props !== null && !Array.isArray(props)) {
-    const nested = (props as Record<string, unknown>)[key]
-    if (typeof nested === "string" && nested.trim()) return nested.trim()
-  }
-  return null
+/** Narrow an unknown value to a plain object record, else null. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
 }
 
-/** Resolve a session id from an idle/succeeded event, tolerating variable casing. */
+/** A non-blank trimmed string, else null. */
+function asNonBlank(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null
+}
+
+/** The session id carried in an event envelope's `data`, else null. */
 function readEventSessionId(event: OpencodeEvent): string | null {
-  return (
-    readEventString(event, "sessionID") ??
-    readEventString(event, "sessionId") ??
-    readEventString(event, "session_id")
-  )
+  return asNonBlank(asRecord(event.data)?.sessionID)
+}
+
+/** The directory on an event envelope's optional `location`, else null. */
+function readEventDirectory(event: OpencodeEvent): string | null {
+  return asNonBlank(asRecord(event.location)?.directory)
+}
+
+/** What a capture needs to know about a session before running. */
+interface SessionTarget {
+  /** True for a subagent child session (`parentID` set); its work belongs to the parent. */
+  isChild: boolean
+  /** The session's own working directory, when the lookup succeeded. */
+  directory: string | null
+}
+
+/** Look the session up via `ctx.session.get`. A failed lookup yields an unknown target
+ *  (not a child, no directory) so the caller falls back rather than dropping the capture. */
+async function resolveSessionTarget(ctx: PluginContext, sessionID: string): Promise<SessionTarget> {
+  try {
+    const info = asRecord(await ctx.session.get({ sessionID }))
+    return {
+      isChild: asNonBlank(info?.parentID) !== null,
+      directory: asNonBlank(asRecord(info?.location)?.directory),
+    }
+  } catch {
+    return { isChild: false, directory: null }
+  }
 }
 
 /** Route one server event. Never throws — callers catch and log. */
@@ -105,10 +128,12 @@ async function handleEvent(
   config: Config,
   event: OpencodeEvent,
 ): Promise<void> {
-  if (event.type === "session.idle" || event.type === "session.execution.succeeded") {
+  if (event.type === "session.execution.succeeded") {
     const sessionID = readEventSessionId(event)
     if (!sessionID) return
-    const directory = readEventString(event, "directory") ?? ctx.location.directory
+    const target = await resolveSessionTarget(ctx, sessionID)
+    if (target.isChild) return
+    const directory = target.directory ?? readEventDirectory(event) ?? ctx.location.directory
     await onSessionIdle(ctx, { sessionID, directory })
     return
   }

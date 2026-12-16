@@ -92,11 +92,54 @@ const loadConfigDirs: (string | undefined)[] = []
 let failNextContext = false
 const queue = makeEventQueue()
 
+/** A `SessionInfo` as `ctx.session.get` returns it in @opencode/client 2.5.1. */
+function sessionInfo(id: string, directory: string, parentID?: string): Record<string, unknown> {
+  return {
+    id,
+    ...(parentID ? { parentID } : {}),
+    projectID: "prj_test",
+    agent: "build",
+    model: { id: "anthropic/claude-opus-4-6", providerID: "openrouter" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1_765_000_000_000, updated: 1_765_000_001_000 },
+    location: { directory },
+  }
+}
+
+/** Sessions known to the stub's `session.get`; an unknown id makes `get` reject. */
+const sessions = new Map<string, Record<string, unknown>>([
+  ["ses_a", sessionInfo("ses_a", "/proj/session-a")],
+  ["ses_child", sessionInfo("ses_child", "/proj/session-a", "ses_a")],
+  ["ses_boom", sessionInfo("ses_boom", "/proj/session-a")],
+  ["ses_after", sessionInfo("ses_after", "/proj/session-a")],
+])
+
+/** A 2.5.1 event envelope: payload under `data`, optional envelope `location`. */
+function envelope(
+  type: string,
+  data: Record<string, unknown>,
+  location?: { directory: string },
+): TestEvent {
+  return {
+    id: `evt_${type}`,
+    created: 1_765_000_002_000,
+    type,
+    ...(location ? { location } : {}),
+    data,
+  }
+}
+
 const ctx = {
   app: { version: "9.9.9" },
   location: { directory: "/proj/setup-dir" },
   event: { subscribe: queue.subscribe },
   session: {
+    get: async ({ sessionID }: { sessionID: string }) => {
+      const info = sessions.get(sessionID)
+      if (!info) throw new Error(`session not found: ${sessionID}`)
+      return info
+    },
     context: async ({ sessionID }: { sessionID: string }) => {
       contextCalls.push(sessionID)
       if (failNextContext) {
@@ -172,12 +215,8 @@ describe("opencode plugin entrypoint", () => {
     expect(getHarnessInfo()).toEqual({ harness: "opencode", version: "9.9.9" })
   })
 
-  it("subscribes only to the capture event types", () => {
-    expect(queue.lastOptions()?.types).toEqual([
-      "session.idle",
-      "session.execution.succeeded",
-      "session.created",
-    ])
+  it("subscribes to execution.succeeded and created, not the deprecated session.idle", () => {
+    expect(queue.lastOptions()?.types).toEqual(["session.execution.succeeded", "session.created"])
   })
 
   it("does not start a second Bases sync while the first is still in flight", async () => {
@@ -200,39 +239,52 @@ describe("opencode plugin entrypoint", () => {
     expect(syncSpy).toHaveBeenCalledTimes(2)
   })
 
-  it("routes session.idle with a top-level sessionID onto the capture", async () => {
-    await queue.push({ type: "session.idle", sessionID: "ses_top" })
-    expect(contextCalls).toEqual(["ses_top"])
-    // No event directory → falls back to the plugin's location.
-    expect(loadConfigDirs.at(-1)).toBe("/proj/setup-dir")
+  it("captures on session.execution.succeeded, reading the session id from data", async () => {
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+    expect(contextCalls).toEqual(["ses_a"])
   })
 
-  it("reads sessionID and directory nested under properties (session.execution.succeeded)", async () => {
-    await queue.push({
-      type: "session.execution.succeeded",
-      properties: { sessionID: " ses_nested ", directory: "/proj/other" },
-    })
-    expect(contextCalls.at(-1)).toBe("ses_nested")
-    expect(loadConfigDirs.at(-1)).toBe("/proj/other")
+  it("loads config from the session's own directory, not the plugin location", async () => {
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+    expect(loadConfigDirs.at(-1)).toBe("/proj/session-a")
   })
 
-  it("accepts sessionId / session_id spellings", async () => {
-    await queue.push({ type: "session.idle", sessionId: "ses_camel" })
-    await queue.push({ type: "session.idle", properties: { session_id: "ses_snake" } })
-    expect(contextCalls.slice(-2)).toEqual(["ses_camel", "ses_snake"])
-  })
-
-  it("ignores an idle event without any session id", async () => {
+  it("skips subagent child sessions (parentID set)", async () => {
     const before = contextCalls.length
-    await queue.push({ type: "session.idle", sessionID: "   " })
-    await queue.push({ type: "session.idle", properties: { sessionID: 42 } })
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_child" }))
+    expect(contextCalls.length).toBe(before)
+  })
+
+  it("falls back to the event location when the session lookup fails", async () => {
+    await queue.push(
+      envelope(
+        "session.execution.succeeded",
+        { sessionID: "ses_unknown" },
+        { directory: "/proj/event-dir" },
+      ),
+    )
+    expect(contextCalls.at(-1)).toBe("ses_unknown")
+    expect(loadConfigDirs.at(-1)).toBe("/proj/event-dir")
+  })
+
+  it("ignores the deprecated session.idle (succeeded already covers the run)", async () => {
+    const before = contextCalls.length
+    await queue.push(envelope("session.idle", { sessionID: "ses_a" }))
+    expect(contextCalls.length).toBe(before)
+  })
+
+  it("ignores events whose data carries no usable session id", async () => {
+    const before = contextCalls.length
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "   " }))
+    await queue.push(envelope("session.execution.succeeded", { sessionID: 42 }))
+    await queue.push({ type: "session.execution.succeeded", sessionID: "ses_a" })
     expect(contextCalls.length).toBe(before)
   })
 
   it("keeps consuming events after a handler throws", async () => {
     failNextContext = true
-    await queue.push({ type: "session.idle", sessionID: "ses_boom" })
-    await queue.push({ type: "session.idle", sessionID: "ses_after" })
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_boom" }))
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_after" }))
     expect(contextCalls.slice(-2)).toEqual(["ses_boom", "ses_after"])
     expect(errorSpy).toHaveBeenCalled()
   })

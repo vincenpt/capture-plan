@@ -280,3 +280,119 @@ describe("collectOpenCodeCapture", () => {
     expect(capture.stats.model).toBe("deepseek-v4.1-flash")
   })
 })
+
+// Fixtures below mirror the `SessionMessageInfo` union that `ctx.session.context()` returns
+// in @opencode/client 2.5.1 (and rows recorded in a real OpenCode store): messages are
+// discriminated by `type`, assistant content lives in `content`, and `Model.Ref` is
+// `{ id, providerID, variant? }`.
+
+/** A 2.5.1 user message, optionally carrying `@skill` mention attachments. */
+function v2User(text: string, skills: string[] = []): OpenCodeMessage {
+  return {
+    id: `msg_user_${text.length}`,
+    type: "user",
+    time: { created: CREATE },
+    text,
+    files: [],
+    agents: [],
+    skills: skills.map((id, i) => ({
+      id,
+      name: id,
+      text: `<skill_content name="${id}">…</skill_content>`,
+      mention: { start: i, end: i + id.length + 1, text: `@${id}` },
+    })),
+  }
+}
+
+/** A 2.5.1 assistant message with the given content parts. */
+function v2Assistant(content: unknown[], created = CREATE + 1_000): OpenCodeMessage {
+  return {
+    id: `msg_asst_${created}`,
+    type: "assistant",
+    time: { created, completed: created + 500 },
+    agent: "build",
+    model: { id: "anthropic/claude-opus-4-6", providerID: "openrouter", variant: "high" },
+    content,
+    finish: "stop",
+    tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 50, write: 0 } },
+  }
+}
+
+/** A 2.5.1 tool part as it appears inside an assistant message's `content`. */
+function v2Tool(name: string, input: Record<string, unknown>, id = `call_${name}`): unknown {
+  return {
+    type: "tool",
+    id,
+    name,
+    executed: false,
+    state: { status: "completed", input, content: [{ type: "text", text: "ok" }] },
+    time: { created: CREATE + 1_100, ran: CREATE + 1_110, completed: CREATE + 1_120 },
+  }
+}
+
+describe("collectOpenCodeCapture — OpenCode 2.5.1 message shapes", () => {
+  it("resolves the model from a Model.Ref { id, providerID }", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("hi"),
+      v2Assistant([{ type: "text", text: "Hello." }]),
+    ]
+
+    const capture = requireCapture(collectOpenCodeCapture(messages, { model: "" }))
+    expect(capture.stats.model).toBe("claude-opus-4-6")
+  })
+
+  it("collects skill names from the skill tool's { id } input", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("plan this"),
+      v2Assistant([
+        { type: "text", text: "Loading the skill." },
+        v2Tool("skill", { id: "writing-plans" }),
+      ]),
+    ]
+
+    const capture = requireCapture(collectOpenCodeCapture(messages, { model: "m" }))
+    expect(capture.skillNames).toEqual(["writing-plans"])
+  })
+
+  it("collects skill names from @skill mentions attached to user messages", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("Write a @change-description for this", ["change-description"]),
+      v2Assistant([{ type: "text", text: "Here is the description." }]),
+    ]
+
+    const capture = requireCapture(collectOpenCodeCapture(messages, { model: "m" }))
+    expect(capture.skillNames).toEqual(["change-description"])
+  })
+
+  it("does not treat synthetic, system or idle messages as assistant turns", () => {
+    const messages: OpenCodeMessage[] = [
+      {
+        id: "msg_syn",
+        type: "synthetic",
+        time: { created: CREATE },
+        text: "Instructions from: C:\\repo\\.claude\\CLAUDE.md\n# CLAUDE.md body",
+        description: "Loaded .claude\\CLAUDE.md",
+        metadata: { instruction: { paths: ["C:\\repo\\.claude\\CLAUDE.md"] } },
+      },
+      v2User("fix the bug"),
+      v2Assistant([
+        { type: "text", text: "Fixed it." },
+        v2Tool("edit", { path: "C:\\repo\\a.ts", oldString: "a", newString: "b" }),
+      ]),
+      {
+        id: "msg_sys",
+        type: "system",
+        time: { created: CREATE + 2_000 },
+        text: "The Code Mode tool catalog has changed.",
+        description: "Instructions updated: core/codemode",
+        metadata: { notice: "instructions" },
+      },
+      { id: "msg_idle", type: "idle", time: { created: CREATE + 3_000 }, outcome: "succeeded" },
+    ]
+
+    const capture = requireCapture(collectOpenCodeCapture(messages, { model: "m" }))
+    expect(capture.lastReply).toBe("Fixed it.")
+    expect(capture.narrativeText).toBe("Fixed it.")
+    expect(capture.toolLog.turns.length).toBe(1)
+  })
+})

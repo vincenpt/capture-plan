@@ -90,7 +90,7 @@ vault = "Personal"
 
 1. Open a project with the plugin and a `.opencode/capture-plan.toml` that sets `vault`.
 2. Run a trivial edit so the session actually does work ("add a blank line to README and commit").
-3. Let the session go idle (the capture fires on `session.idle` / `session.execution.succeeded`).
+3. Let the run finish (the capture fires on `session.execution.succeeded`).
 4. Check the vault: under `<vault>/<plan.path>/<date>/<counter>-<slug>/` you should see `summary.md`, `tools-stats.md`, `tools-log.md` (no `plan.md`), and a "done" entry in today's journal. The summary's frontmatter should read `type: summary`, `harness: opencode`, `oc_version: "<version>"`, and `source: opencode`.
 
 ## Troubleshooting
@@ -101,6 +101,8 @@ vault = "Personal"
 
 ## Current limitations
 
-- **Message-shape assumption:** the session-message mapping is built against the OpenCode V2 schema (reasoned, defensively-parsed) but has not been validated against a live `ctx.session.context()` dump. If a field differs, only `opencode/ingest.ts` needs adjusting.
+- **Requires OpenCode 2.5.x:** event and message handling is checked against the `@opencode/plugin` / `@opencode/client` **2.5.1** types and real recorded sessions (`opencode/package.json` pins `^2.5.1`). Earlier versions of this plugin read event fields from the wrong place and captured nothing — update if you installed before this fix.
+- **Captures run when a run succeeds:** a capture is triggered by `session.execution.succeeded`. Failed or interrupted runs are picked up by the next successful run in the same session.
+- **Subagent sessions are not captured separately:** child sessions (subagents) are skipped; their work shows up only in the parent session's capture.
+- **Not yet captured for OpenCode:** superpowers spec/plan notes, session documents, skill-only activity notes, subagent notes, and the `[session] journal` timeline entry. The runtime skills (`config-print`, `session-print`, `session`) are not available in OpenCode yet. See `docs/superpowers/specs/2026-12-15-opencode-runtime-skills-and-capture-design.md`.
 - **Idempotency is message-count based:** edits that don't change the message count within an already-captured turn are not re-captured until the message count changes.
-- **`@opencode/plugin` is pinned `"latest"`** in `opencode/package.json`; pin a range before publishing.

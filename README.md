@@ -132,7 +132,7 @@ See [docs/opencode-install.md](docs/opencode-install.md) for the full guide. The
 
 ### What gets captured
 
-When a session goes idle, the plugin reads that session's messages and writes its execution outputs — the same note layout as the Claude Code path, with `source: opencode` (plus `harness` and `oc_version`) in the frontmatter:
+When a run in a session finishes successfully, the plugin reads that session's messages and writes its execution outputs — the same note layout as the Claude Code path, with `source: opencode` (plus `harness` and `oc_version`) in the frontmatter:
 
 - `summary.md` — AI-generated summary, files changed, session duration
 - `tools-stats.md` — model, duration, token counts, context %, tool call totals

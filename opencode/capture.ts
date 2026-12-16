@@ -35,7 +35,8 @@ import {
 import type { Config, SessionState } from "../hooks/lib/types.ts"
 import { collectOpenCodeCapture, type OpenCodeCapture, type OpenCodeMessage } from "./ingest.ts"
 
-/** Idle event emitted by the OpenCode plugin when a session goes idle. */
+/** Capture trigger routed by the entrypoint when a session's run succeeds: the session id
+ *  plus the session's own working directory (resolved via `ctx.session.get`). */
 export interface OpenCodeIdleEvent {
   sessionID: string
   directory: string

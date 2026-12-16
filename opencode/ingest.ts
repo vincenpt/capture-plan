@@ -34,6 +34,20 @@ export const OPENCODE_EXECUTION_TOOLS: ReadonlySet<string> = new Set([
   "shell",
 ])
 
+/** `SessionMessageInfo` types (OpenCode 2.x) that the harness authors rather than the model.
+ *  Skill messages still contribute their skill name (read before this filter applies). */
+const NON_ASSISTANT_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+  "synthetic",
+  "system",
+  "idle",
+  "agent-switched",
+  "model-switched",
+  "location-switched",
+  "shell",
+  "compaction",
+  "skill",
+])
+
 /** Tool names (lowercase) whose input names a file the agent wrote, used for `filesChanged`. */
 const OPENCODE_FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "patch"])
 
@@ -267,13 +281,17 @@ export function collectOpenCodeCapture(
 
     if (role === "user" || role === "human") {
       if (!firstPrompt) firstPrompt = firstNonEmptyText(parts) ?? ""
+      for (const skill of readMentionedSkills(record)) addSkill(skillNames, seenSkills, skill)
       continue
     }
     // Tool-state messages carry results only; their errors were collected above.
     if (role === "tool" || role === "tool-result") continue
+    // Harness-authored messages (loaded instructions, notices, idle markers, agent/model
+    // switches, user `!` shell runs, compactions, skill loads) are not assistant output:
+    // their `text` must not become narrative, the last reply, or a turn.
+    if (NON_ASSISTANT_MESSAGE_TYPES.has(role)) continue
 
-    // Everything else is an assistant turn (including messages with no role at all and
-    // `Session.Message.Skill` messages, whose skill names still count).
+    // Everything else is an assistant turn (including messages with no role at all).
     const turn: MessageTurn = {
       index,
       timestampMs: startMs,
@@ -516,7 +534,8 @@ function readMessageModel(record: Raw): string | null {
   const direct = asString(record.model)
   if (direct) return direct
   const modelRef = asRecord(record.model)
-  const modelId = asString(modelRef?.modelID) ?? asString(record.modelID)
+  // OpenCode 2.x `Model.Ref` is `{ id, providerID, variant? }`; `modelID` is the older spelling.
+  const modelId = asString(modelRef?.id) ?? asString(modelRef?.modelID) ?? asString(record.modelID)
   if (!modelId) return null
   const providerId = asString(modelRef?.providerID) ?? asString(record.providerID)
   return providerId ? `${providerId}/${modelId}` : modelId
@@ -556,9 +575,20 @@ function readPartSkill(part: Raw): string | null {
   const name = toolPartName(part)
   if (name && name.toLowerCase() === "skill") {
     const input = toolPartInput(part)
-    return asString(input.skill) ?? asString(input.name)
+    // OpenCode 2.x's `skill` tool takes `{ id }`.
+    return asString(input.id) ?? asString(input.skill) ?? asString(input.name)
   }
   return null
+}
+
+/** Skill ids attached to a user message by `@skill` mentions (`skills: [{ id, name }]`). */
+function readMentionedSkills(record: Raw): string[] {
+  const skills: string[] = []
+  for (const attachment of asRecords(record.skills)) {
+    const id = asString(attachment.id) ?? asString(attachment.name)
+    if (id) skills.push(id)
+  }
+  return skills
 }
 
 /** Append a skill name to a list when it is new for that list's seen-set. */
