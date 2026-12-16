@@ -20,6 +20,8 @@ import {
   makeOpenCodeSummarizer,
   onSessionIdle,
 } from "./capture.ts"
+import { type RuntimeContext, registerRuntime } from "./runtime.ts"
+import { resolveSessionTarget } from "./session-target.ts"
 
 /** Debug-log path for base-management failures (written to the OS temp dir). */
 const BASES_DEBUG_LOG = join(tmpdir(), "capture-opencode-debug.log")
@@ -51,7 +53,7 @@ interface EventContext {
 
 /** Full OpenCode plugin context for this entrypoint: the minimal capture-core view plus
  *  the `location` and `event` domains and the `session.get` lookup the wiring consumes. */
-interface PluginContext extends CorePluginContext {
+interface PluginContext extends CorePluginContext, RuntimeContext {
   location: { directory: string }
   event: EventContext
   session: CorePluginContext["session"] & {
@@ -98,28 +100,6 @@ function readEventSessionId(event: OpencodeEvent): string | null {
 /** The directory on an event envelope's optional `location`, else null. */
 function readEventDirectory(event: OpencodeEvent): string | null {
   return asNonBlank(asRecord(event.location)?.directory)
-}
-
-/** What a capture needs to know about a session before running. */
-interface SessionTarget {
-  /** True for a subagent child session (`parentID` set); its work belongs to the parent. */
-  isChild: boolean
-  /** The session's own working directory, when the lookup succeeded. */
-  directory: string | null
-}
-
-/** Look the session up via `ctx.session.get`. A failed lookup yields an unknown target
- *  (not a child, no directory) so the caller falls back rather than dropping the capture. */
-async function resolveSessionTarget(ctx: PluginContext, sessionID: string): Promise<SessionTarget> {
-  try {
-    const info = asRecord(await ctx.session.get({ sessionID }))
-    return {
-      isChild: asNonBlank(info?.parentID) !== null,
-      directory: asNonBlank(asRecord(info?.location)?.directory),
-    }
-  } catch {
-    return { isChild: false, directory: null }
-  }
 }
 
 /** Route one server event. Never throws — callers catch and log. */
@@ -183,6 +163,12 @@ export default Plugin.define({
     // Not awaited: each Obsidian CLI call may take up to its watchdog timeout, and setup
     // must not stall OpenCode's server start on the vault.
     void syncBasesOnce(config)
+    // Runtime tools and skills are additive: a registration failure must not stop capture.
+    try {
+      await registerRuntime(ctx)
+    } catch (err) {
+      console.error("[capture-plan] runtime registration failed:", err)
+    }
 
     return subscribe(ctx, config)
   },

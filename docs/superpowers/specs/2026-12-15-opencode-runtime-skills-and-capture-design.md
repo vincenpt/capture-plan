@@ -313,6 +313,9 @@ picked up. (This mirrors how `onSessionIdle` already loads config from the event
   `[session] enabled` shadows a user-scope write (review M5).
 
 Register the three tools under a `ToolEditor.namespace({ name: "capture-plan", … })`.
+**Deferred:** the namespace is not applied until the effective namespaced tool name is
+verified in a live OpenCode run (Part 0, still unverified), because the skill bodies must name
+the tools exactly. The `capture_` prefix on the tool names already scopes them.
 
 **Skills** (registered via `ctx.skill.transform` with `editor.add(Skill.Info)`; inline
 rewritten bodies in `content`, `path` pointing under the plugin directory as Part 0

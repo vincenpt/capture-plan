@@ -93,6 +93,18 @@ vault = "Personal"
 3. Let the run finish (the capture fires on `session.execution.succeeded`).
 4. Check the vault: under `<vault>/<plan.path>/<date>/<counter>-<slug>/` you should see `summary.md`, `tools-stats.md`, `tools-log.md` (no `plan.md`), and a "done" entry in today's journal. The summary's frontmatter should read `type: summary`, `harness: opencode`, `oc_version: "<version>"`, and `source: opencode`.
 
+## Skills
+
+The plugin registers three skills. OpenCode skill ids are global, so they carry a `capture-plan-` prefix. Invoke one by mentioning it in your prompt:
+
+| Skill | Usage | What it does |
+|---|---|---|
+| `capture-plan-config-print` | `@capture-plan-config-print` | Shows every config option, its effective value and source layer, the resolved config file paths, and any warnings. |
+| `capture-plan-session-print` | `@capture-plan-session-print` | Shows the current session's id, model, duration, token usage, top tools and MCP servers. |
+| `capture-plan-session` | `@capture-plan-session on`, `@capture-plan-session off`, or `@capture-plan-session` to toggle | Turns session document capture on or off, saved to `.opencode/capture-plan.toml` (project) or the user-global config. Warns when a higher-priority layer shadows the change. |
+
+Each skill calls a matching tool (`capture_config`, `capture_session_print`, `capture_session_toggle`) that runs against the invoking session's project directory. The toggle takes effect the next time the session goes idle; no restart is needed.
+
 ## Troubleshooting
 
 - **Bases failing to sync:** failures are written to a debug log at `<os.tmpdir()>/capture-opencode-debug.log` (`%TEMP%\capture-opencode-debug.log` on Windows, `/tmp/…` on macOS/Linux).
@@ -104,5 +116,5 @@ vault = "Personal"
 - **Requires OpenCode 2.5.x:** event and message handling is checked against the `@opencode/plugin` / `@opencode/client` **2.5.1** types and real recorded sessions (`opencode/package.json` pins `^2.5.1`). Earlier versions of this plugin read event fields from the wrong place and captured nothing — update if you installed before this fix.
 - **Captures run when a run succeeds:** a capture is triggered by `session.execution.succeeded`. Failed or interrupted runs are picked up by the next successful run in the same session.
 - **Subagent sessions are not captured separately:** child sessions (subagents) are skipped; their work shows up only in the parent session's capture.
-- **Not yet captured for OpenCode:** superpowers spec/plan notes, session documents, skill-only activity notes, subagent notes, and the `[session] journal` timeline entry. The runtime skills (`config-print`, `session-print`, `session`) are not available in OpenCode yet. See `docs/superpowers/specs/2026-12-15-opencode-runtime-skills-and-capture-design.md`.
+- **Not yet captured for OpenCode:** superpowers spec/plan notes, session documents, skill-only activity notes, subagent notes, and the `[session] journal` timeline entry. See `docs/superpowers/specs/2026-12-15-opencode-runtime-skills-and-capture-design.md`.
 - **Idempotency is message-count based:** edits that don't change the message count within an already-captured turn are not re-captured until the message count changes.

@@ -130,8 +130,22 @@ function envelope(
   }
 }
 
+/** Tools and skills the stub's `tool.transform` / `skill.transform` editors received. */
+const addedTools: unknown[] = []
+const addedSkills: unknown[] = []
+
 const ctx = {
   app: { version: "9.9.9" },
+  tool: {
+    transform: async (cb: (editor: { add(t: unknown): void }) => void) => {
+      cb({ add: (t) => addedTools.push(t) })
+    },
+  },
+  skill: {
+    transform: async (cb: (editor: { add(s: unknown): void }) => void) => {
+      cb({ add: (s) => addedSkills.push(s) })
+    },
+  },
   location: { directory: "/proj/setup-dir" },
   event: { subscribe: queue.subscribe },
   session: {
@@ -209,6 +223,11 @@ describe("opencode plugin entrypoint", () => {
     expect(typeof cleanup).toBe("function")
     expect(syncSpy).toHaveBeenCalledTimes(1)
     expect(loadConfigDirs[0]).toBe("/proj/setup-dir")
+  })
+
+  it("registers the runtime tools and skills during setup", () => {
+    expect(addedTools).toHaveLength(3)
+    expect(addedSkills).toHaveLength(3)
   })
 
   it("registers the opencode harness identity", () => {
