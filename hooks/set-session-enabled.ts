@@ -4,25 +4,20 @@
 //   scope: "project" | "user"
 //   enabled: "true" | "false"
 
-import { homedir } from "node:os"
-import { join } from "node:path"
-import { setTomlValue } from "./shared.ts"
+import { setSessionEnabled } from "./lib/session-toggle.ts"
 
 const [scope, enabledStr] = process.argv.slice(2)
 
-if (!scope || !enabledStr) {
+if ((scope !== "project" && scope !== "user") || !enabledStr) {
   console.error("Usage: set-session-enabled.ts <project|user> <true|false>")
   process.exit(1)
 }
 
-const enabled = enabledStr === "true"
-const cwd = process.env.CLAUDE_CWD ?? process.cwd()
+const result = await setSessionEnabled({
+  scope,
+  enabled: enabledStr === "true",
+  directory: process.env.CLAUDE_CWD ?? process.cwd(),
+  projectDir: ".claude",
+})
 
-const targetPath =
-  scope === "project"
-    ? join(cwd, ".claude", "capture-plan.toml")
-    : join(homedir(), ".config", "capture-plan", "config.toml")
-
-setTomlValue(targetPath, "session", "enabled", enabled)
-
-console.log(JSON.stringify({ scope, path: targetPath, enabled }))
+console.log(JSON.stringify(result))

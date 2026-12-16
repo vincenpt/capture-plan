@@ -37,7 +37,7 @@ Ask the user:
 
 > Where should session state be saved?
 > 1. **Project-local** (`.claude/capture-plan.toml` in this repo)
-> 2. **User-global** (`~/.config/capture-plan/config.toml`)
+> 2. **User-global** (`%LOCALAPPDATA%\capture-plan\config.toml` on Windows, `~/.config/capture-plan/config.toml` elsewhere)
 
 Wait for the user's answer before proceeding.
 
@@ -57,4 +57,5 @@ Tell the user:
 - "Session capture is now **ON**." (if target is `true`)
 - "Session capture is now **OFF**." (if target is `false`)
 - Include which config file was updated.
+- If `effective` in the script's JSON output differs from the target, warn that `shadowedBy` overrides it.
 - Note: the setting takes effect on the next session start (restart Claude Code).
