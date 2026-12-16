@@ -272,6 +272,8 @@ resolved for 2.5.1, and `@opencode/plugin` should be pinned to `^2.5.1` rather t
 
 ### Part 1 — Runtime skills (tools + skills)
 
+*Status: implemented 2026-12-16; live verification pending.*
+
 Add `opencode/runtime.ts` (or similar) holding the tool implementations and the skill
 definitions; `opencode/index.ts` stays thin and registers them in `setup`.
 
@@ -347,6 +349,8 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
 
 ### Part 2 — Superpowers spec/plan capture (Fork 1B)
 
+*Status: implemented 2026-12-16; live verification pending.*
+
 - Extend `opencode/ingest.ts`: add a classification pass over the flat tool list that
   takes **`write` calls only** (`edit`/`patch` are ignored — see Fork 1B) and flags paths
   matching `config.superpowers_plan_pattern` (→ `plan`, checked first, as in Claude) or
@@ -395,6 +399,8 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
   boundary.
 
 ### Part 3 — Session-doc capture (Fork 2B)
+
+*Status: implemented 2026-12-16; live verification pending.*
 
 - `hooks/lib/session-doc.ts`: add `createSessionDocAsync` mirroring `createSessionDoc` but
   using the async CLI / vault-path variants (so it does not block the Node event loop). It

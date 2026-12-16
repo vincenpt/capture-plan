@@ -3,8 +3,10 @@
 // This is the thin server-part entrypoint OpenCode loads for the capture-plan OpenCode
 // plugin. It wires the reusable capture core for the OpenCode harness: registers the
 // harness-identity and summarizer seams, syncs the managed Bases once, and routes
-// session events onto the orchestrator (onSessionIdle). No capture business logic lives
-// here — that stays in capture.ts.
+// session events onto the orchestrator (onSessionIdle) and creates the per-session document
+// on `session.created`. All vault work for one session runs on a per-session promise chain
+// (`enqueueForSession`) so the shared event loop never awaits the Obsidian CLI. No capture
+// business logic lives here — that stays in capture.ts.
 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,7 +15,9 @@ import { Plugin } from "@opencode/plugin"
 import { syncBasesAsync } from "../hooks/lib/bases.ts"
 import { loadConfig } from "../hooks/lib/config.ts"
 import { setHarnessInfoProvider } from "../hooks/lib/harness.ts"
+import { createSessionDocAsync } from "../hooks/lib/session-doc.ts"
 import { setSummarizer } from "../hooks/lib/summarizer.ts"
+import { getProjectName } from "../hooks/lib/text.ts"
 import type { Config } from "../hooks/lib/types.ts"
 import {
   type PluginContext as CorePluginContext,
@@ -37,6 +41,28 @@ let basesSynced = false
 /** The sync currently running, if any — shared so overlapping triggers (setup plus an
  *  early `session.created`) never run two reconciliations against the vault at once. */
 let basesSyncInFlight: Promise<void> | null = null
+
+/** `ctx.storage` key prefix under which a session's document path is remembered. */
+const SESSION_DOC_PREFIX = "oc-sessiondoc:"
+
+/** Per-session promise chains: the tail of each session's queued vault work. */
+const sessionChains = new Map<string, Promise<void>>()
+
+/** Queue `task` behind all earlier work for `sessionID`. Tasks of one session run in order;
+ *  different sessions run concurrently. A failing task is logged and never breaks the chain,
+ *  and the map entry is dropped once the chain's tail settles. Returns immediately. */
+function enqueueForSession(sessionID: string, task: () => Promise<void>): void {
+  const previous = sessionChains.get(sessionID) ?? Promise.resolve()
+  const tail: Promise<void> = previous
+    .then(task)
+    .catch((err: unknown) => {
+      console.error("[capture-plan] session task failed:", err)
+    })
+    .then(() => {
+      if (sessionChains.get(sessionID) === tail) sessionChains.delete(sessionID)
+    })
+  sessionChains.set(sessionID, tail)
+}
 
 /** One server event yielded by `ctx.event.subscribe()`. In OpenCode 2.x every event is an
  *  envelope `{ id, created, type, location?: { directory }, data: { … } }` with the payload
@@ -102,25 +128,70 @@ function readEventDirectory(event: OpencodeEvent): string | null {
   return asNonBlank(asRecord(event.location)?.directory)
 }
 
-/** Route one server event. Never throws — callers catch and log. */
-async function handleEvent(
+/** The epoch-ms `created` of an event envelope as an ISO string, else the current time. */
+function readEventStartedAt(event: OpencodeEvent): string {
+  const created = event.created
+  if (typeof created === "number" && Number.isFinite(created))
+    return new Date(created).toISOString()
+  return new Date().toISOString()
+}
+
+/** `providerID/id` for a `Model.Ref`-shaped value, else undefined. */
+function readModelRef(value: unknown): string | undefined {
+  const model = asRecord(value)
+  const id = asNonBlank(model?.id)
+  if (!id) return undefined
+  const providerID = asNonBlank(model?.providerID)
+  return providerID ? `${providerID}/${id}` : id
+}
+
+/** Create the session document for a new top-level session (when sessions are enabled) and
+ *  remember its path for the idle capture. Runs on the session's chain. */
+async function createSessionDocForEvent(
   ctx: PluginContext,
-  config: Config,
+  sessionID: string,
+  data: Record<string, unknown>,
   event: OpencodeEvent,
 ): Promise<void> {
+  const dir = asNonBlank(asRecord(data.location)?.directory) ?? ctx.location.directory
+  const config = await loadConfig(dir)
+  if (config.session.enabled !== true) return
+  const docPath = await createSessionDocAsync({
+    sessionId: sessionID,
+    session: config.session,
+    vault: config.vault,
+    project: getProjectName(dir, config.project_name),
+    started: readEventStartedAt(event),
+    model: readModelRef(data.model),
+    harness: "opencode",
+    ocVersion: asNonBlank(data.version) ?? undefined,
+  })
+  if (docPath) await ctx.storage.set(`${SESSION_DOC_PREFIX}${sessionID}`, docPath)
+}
+
+/** Route one server event onto the per-session chains. Never awaits vault work and never
+ *  throws — task failures are logged by the chain; callers still catch synchronous faults. */
+function handleEvent(ctx: PluginContext, config: Config, event: OpencodeEvent): void {
   if (event.type === "session.execution.succeeded") {
     const sessionID = readEventSessionId(event)
     if (!sessionID) return
-    const target = await resolveSessionTarget(ctx, sessionID)
-    if (target.isChild) return
-    const directory = target.directory ?? readEventDirectory(event) ?? ctx.location.directory
-    await onSessionIdle(ctx, { sessionID, directory })
+    enqueueForSession(sessionID, async () => {
+      const target = await resolveSessionTarget(ctx, sessionID)
+      if (target.isChild) return
+      const directory = target.directory ?? readEventDirectory(event) ?? ctx.location.directory
+      await onSessionIdle(ctx, { sessionID, directory })
+    })
     return
   }
   if (event.type === "session.created") {
     // Fire-and-forget: a slow or hung Obsidian CLI must not hold up idle captures queued
     // behind this event on the same subscription.
     void syncBasesOnce(config)
+    const data = asRecord(event.data)
+    const sessionID = readEventSessionId(event)
+    // Child (subagent) sessions get no document of their own.
+    if (!data || !sessionID || asNonBlank(data.parentID)) return
+    enqueueForSession(sessionID, () => createSessionDocForEvent(ctx, sessionID, data, event))
   }
 }
 
@@ -134,7 +205,7 @@ function subscribe(ctx: PluginContext, config: Config): () => void {
         signal: controller.signal,
       })) {
         try {
-          await handleEvent(ctx, config, event)
+          handleEvent(ctx, config, event)
         } catch (err) {
           console.error("[capture-plan] event handler failed:", err)
         }

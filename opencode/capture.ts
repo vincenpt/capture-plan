@@ -18,6 +18,7 @@ import {
   nextCounterAsync,
 } from "../hooks/lib/obsidian.ts"
 import { SESSION_SYSTEM_PROMPT } from "../hooks/lib/prompts.ts"
+import { createSessionDocAsync } from "../hooks/lib/session-doc.ts"
 import { writeVaultStateAsync } from "../hooks/lib/session-state.ts"
 import {
   parseSessionSummaryOutput,
@@ -89,6 +90,9 @@ const DEFAULT_SUMMARIZE_MODEL = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 
 /** `ctx.storage` key prefix for OpenCode capture idempotency records. */
 const STORAGE_PREFIX = "oc-capture:"
+
+/** `ctx.storage` key prefix for a session's document path (written at `session.created`). */
+const SESSION_DOC_PREFIX = "oc-sessiondoc:"
 
 /** Idempotency value persisted under `oc-capture:${sessionID}` in `ctx.storage`. */
 interface OpenCodeCaptureStorage {
@@ -299,6 +303,31 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
 
   const project = getProjectName(ev.directory, config.project_name)
 
+  // Session document: reuse the path stored at `session.created`; create it lazily when that
+  // never ran (plugin loaded mid-session, or creation failed). Disabled sessions get none.
+  let sessionDocPath: string | undefined
+  if (config.session.enabled === true) {
+    const docKey = `${SESSION_DOC_PREFIX}${ev.sessionID}`
+    const storedDoc = await ctx.storage.get(docKey)
+    if (typeof storedDoc === "string" && storedDoc) {
+      sessionDocPath = storedDoc
+    } else {
+      const created = await createSessionDocAsync({
+        sessionId: ev.sessionID,
+        session: config.session,
+        vault: config.vault,
+        project,
+        started: new Date(earliestStartedAt(messages) ?? Date.now()).toISOString(),
+        harness: "opencode",
+        ocVersion: ctx.app.version,
+      })
+      if (created) {
+        sessionDocPath = created
+        await ctx.storage.set(docKey, created)
+      }
+    }
+  }
+
   // The session title (one summarizer call) is only needed when no plan supplies one.
   let sessionTitle: string | undefined
   const resolveTitle = async (): Promise<string> => {
@@ -332,6 +361,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
       writes,
       config,
       project,
+      sessionDocPath,
       ...(reuse ? { reuse } : {}),
     })
     if (state) {
@@ -378,7 +408,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     toolLogPlan: null,
     toolLogExec: cap.toolLog,
     skillInvocations: [],
-    sessionDocPath: undefined,
+    sessionDocPath,
     lastMessage: cap.lastReply,
     payloadMessage: cap.lastReply,
     narrativeText: cap.narrativeText,

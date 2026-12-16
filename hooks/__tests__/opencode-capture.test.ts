@@ -19,6 +19,7 @@ import * as superpowersModule from "../../opencode/superpowers.ts"
 import * as configModule from "../lib/config.ts"
 import { setHarnessInfoProvider } from "../lib/harness.ts"
 import * as obsidianModule from "../lib/obsidian.ts"
+import * as sessionDocModule from "../lib/session-doc.ts"
 import * as spawn from "../lib/spawn.ts"
 import * as summarizerModule from "../lib/summarizer.ts"
 import type { Config } from "../shared.ts"
@@ -758,5 +759,125 @@ describe("onSessionIdle — superpowers routing", () => {
     )
     writerSpy.mockRestore()
     journalSpy.mockRestore()
+  })
+})
+
+/** Recorded CLI calls whose `path=` argument targets the session doc named `id`. */
+function docCalls(calls: string[][], id: string): string[][] {
+  return calls.filter((c) =>
+    c.some((a) => a.startsWith("path=") && a.replace(/\.md$/, "").endsWith(`/${id}`)),
+  )
+}
+
+describe("onSessionIdle — session documents", () => {
+  const enabledConfig: Config = { ...config, session: { enabled: true, path: "Claude/Sessions" } }
+
+  beforeEach(() => {
+    process.env.CAPTURE_PLAN_MOCK_SUMMARIZE = "1"
+  })
+
+  afterEach(() => {
+    delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
+    mock.restore()
+  })
+
+  it("passes the stored session doc path when enabled and creates one lazily when missing", async () => {
+    // Empty storage: the doc is created lazily, its path stored, and passed to both writers.
+    const messages = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(enabledConfig)
+    const createSpy = spyOn(sessionDocModule, "createSessionDocAsync").mockResolvedValue(
+      "Claude/Sessions/2026/12-16/ses_lazy.md",
+    )
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    await onSessionIdle(ctx, { sessionID: "ses_lazy", directory: "/proj/capture-plan" })
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    const opts = createSpy.mock.calls[0][0]
+    expect(opts.sessionId).toBe("ses_lazy")
+    expect(opts.harness).toBe("opencode")
+    expect(opts.ocVersion).toBe("0.1.0")
+    expect(opts.session).toEqual(enabledConfig.session)
+    // started = the earliest message time (the user message's `time.created`).
+    expect(opts.started).toBe(new Date(CREATE).toISOString())
+    expect(storage.get("oc-sessiondoc:ses_lazy")).toBe("Claude/Sessions/2026/12-16/ses_lazy.md")
+    expect(writerSpy.mock.calls[0][0].sessionDocPath).toBe("Claude/Sessions/2026/12-16/ses_lazy.md")
+    // The plan note's session YAML links the doc, and the writer upserts that very path.
+    expect(contentOf(createCallsFor(calls, "plan")[0])).toContain(
+      'session: "[[Claude/Sessions/2026/12-16/ses_lazy.md|',
+    )
+    expect(docCalls(calls, "ses_lazy").some((c) => c.includes("create"))).toBe(true)
+    restore()
+    loadSpy.mockRestore()
+    writerSpy.mockRestore()
+    createSpy.mockRestore()
+
+    // A stored path is reused: no second creation, and the summary references it.
+    const second = makePluginStub(() => makeMessages())
+    second.storage.set("oc-sessiondoc:ses_stored", "Claude/Sessions/2026/12-16/ses_stored.md")
+    const recorder = installRecorder()
+    const loadSpy2 = spyOn(configModule, "loadConfig").mockResolvedValue(enabledConfig)
+    const createSpy2 = spyOn(sessionDocModule, "createSessionDocAsync").mockResolvedValue(
+      "should-not-be-used",
+    )
+    await onSessionIdle(second.ctx, { sessionID: "ses_stored", directory: "/proj/capture-plan" })
+    recorder.restore()
+    loadSpy2.mockRestore()
+
+    expect(createSpy2).not.toHaveBeenCalled()
+    expect(docCalls(recorder.calls, "ses_stored").some((c) => c.includes("create"))).toBe(true)
+  })
+
+  it("falls back to now for a lazy doc when no message carries a timestamp, and skips a null result", async () => {
+    const messages: OpenCodeMessage[] = [
+      user("go"),
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "tool",
+            tool: "write",
+            id: "c1",
+            state: { status: "completed", input: { file_path: "/p/a.ts", content: "x" } },
+          },
+        ],
+      },
+    ]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(enabledConfig)
+    const createSpy = spyOn(sessionDocModule, "createSessionDocAsync").mockResolvedValue(null)
+    const before = Date.now()
+
+    await onSessionIdle(ctx, { sessionID: "ses_now", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    const started = Date.parse(createSpy.mock.calls[0][0].started)
+    expect(started).toBeGreaterThanOrEqual(before)
+    expect(started).toBeLessThanOrEqual(Date.now())
+    // A null result (doc already exists / create failed) stores nothing.
+    expect(storage.has("oc-sessiondoc:ses_now")).toBe(false)
+  })
+
+  it("creates no session doc and passes no path when sessions are disabled", async () => {
+    const messages = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    storage.set("oc-sessiondoc:ses_off", "Claude/Sessions/stale.md")
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const createSpy = spyOn(sessionDocModule, "createSessionDocAsync")
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    await onSessionIdle(ctx, { sessionID: "ses_off", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(writerSpy.mock.calls[0][0].sessionDocPath).toBeUndefined()
+    expect(contentOf(createCallsFor(calls, "plan")[0])).not.toContain("session:")
+    expect(docCalls(calls, "stale")).toEqual([])
   })
 })

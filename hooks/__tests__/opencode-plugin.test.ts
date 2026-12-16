@@ -6,10 +6,11 @@
 // `event.subscribe()` is a hand-fed async queue, and the routing is observed through the
 // stub's `session.context` and a spy on the Bases sync.
 
-import { afterAll, beforeAll, describe, expect, it, mock, spyOn } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from "bun:test"
 import * as basesModule from "../lib/bases.ts"
 import * as configModule from "../lib/config.ts"
 import { getHarnessInfo, setHarnessInfoProvider } from "../lib/harness.ts"
+import * as sessionDocModule from "../lib/session-doc.ts"
 import { setSummarizer } from "../lib/summarizer.ts"
 import type { Config } from "../shared.ts"
 
@@ -82,6 +83,10 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
+/** Let the per-session chains run: the event loop only enqueues vault work, so handlers
+ *  finish after `push` resolves. */
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
 interface PluginDefinition {
   id: string
   setup: (ctx: unknown) => Promise<() => void>
@@ -113,6 +118,8 @@ const sessions = new Map<string, Record<string, unknown>>([
   ["ses_child", sessionInfo("ses_child", "/proj/session-a", "ses_a")],
   ["ses_boom", sessionInfo("ses_boom", "/proj/session-a")],
   ["ses_after", sessionInfo("ses_after", "/proj/session-a")],
+  ["ses_b", sessionInfo("ses_b", "/proj/session-b")],
+  ["ses_ser", sessionInfo("ses_ser", "/proj/session-ser")],
 ])
 
 /** A 2.5.1 event envelope: payload under `data`, optional envelope `location`. */
@@ -133,6 +140,9 @@ function envelope(
 /** Tools and skills the stub's `tool.transform` / `skill.transform` editors received. */
 const addedTools: unknown[] = []
 const addedSkills: unknown[] = []
+
+/** Every `ctx.storage.set` the plugin made, in order. */
+const storageSets: [string, unknown][] = []
 
 const ctx = {
   app: { version: "9.9.9" },
@@ -164,11 +174,17 @@ const ctx = {
       return []
     },
   },
-  storage: { get: async () => undefined, set: async () => {} },
+  storage: {
+    get: async () => undefined,
+    set: async (key: string, value: unknown) => {
+      storageSets.push([key, value])
+    },
+  },
   experimental: { generate: { text: async () => ({ text: "" }) } },
 }
 
 let loadSpy: ReturnType<typeof spyOn>
+let createDocSpy: ReturnType<typeof spyOn>
 let errorSpy: ReturnType<typeof spyOn>
 
 beforeAll(() => {
@@ -176,11 +192,15 @@ beforeAll(() => {
     loadConfigDirs.push(dir)
     return config
   })
+  createDocSpy = spyOn(sessionDocModule, "createSessionDocAsync").mockImplementation(
+    async (opts) => `Claude/Sessions/${opts.sessionId}.md`,
+  )
   errorSpy = spyOn(console, "error").mockImplementation(() => {})
 })
 
 afterAll(() => {
   loadSpy.mockRestore()
+  createDocSpy.mockRestore()
   errorSpy.mockRestore()
   setHarnessInfoProvider(null)
   setSummarizer(null)
@@ -260,17 +280,20 @@ describe("opencode plugin entrypoint", () => {
 
   it("captures on session.execution.succeeded, reading the session id from data", async () => {
     await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+    await settle()
     expect(contextCalls).toEqual(["ses_a"])
   })
 
   it("loads config from the session's own directory, not the plugin location", async () => {
     await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+    await settle()
     expect(loadConfigDirs.at(-1)).toBe("/proj/session-a")
   })
 
   it("skips subagent child sessions (parentID set)", async () => {
     const before = contextCalls.length
     await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_child" }))
+    await settle()
     expect(contextCalls.length).toBe(before)
   })
 
@@ -282,6 +305,7 @@ describe("opencode plugin entrypoint", () => {
         { directory: "/proj/event-dir" },
       ),
     )
+    await settle()
     expect(contextCalls.at(-1)).toBe("ses_unknown")
     expect(loadConfigDirs.at(-1)).toBe("/proj/event-dir")
   })
@@ -289,6 +313,7 @@ describe("opencode plugin entrypoint", () => {
   it("ignores the deprecated session.idle (succeeded already covers the run)", async () => {
     const before = contextCalls.length
     await queue.push(envelope("session.idle", { sessionID: "ses_a" }))
+    await settle()
     expect(contextCalls.length).toBe(before)
   })
 
@@ -297,6 +322,7 @@ describe("opencode plugin entrypoint", () => {
     await queue.push(envelope("session.execution.succeeded", { sessionID: "   " }))
     await queue.push(envelope("session.execution.succeeded", { sessionID: 42 }))
     await queue.push({ type: "session.execution.succeeded", sessionID: "ses_a" })
+    await settle()
     expect(contextCalls.length).toBe(before)
   })
 
@@ -304,8 +330,103 @@ describe("opencode plugin entrypoint", () => {
     failNextContext = true
     await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_boom" }))
     await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_after" }))
+    await settle()
     expect(contextCalls.slice(-2)).toEqual(["ses_boom", "ses_after"])
     expect(errorSpy).toHaveBeenCalled()
+  })
+
+  describe("session documents", () => {
+    /** A `session.created` envelope as 2.5.1 emits it. */
+    function created(sessionID: string, extra: Record<string, unknown> = {}): TestEvent {
+      return {
+        ...envelope("session.created", {
+          sessionID,
+          location: { directory: "/proj/session-a" },
+          model: { id: "anthropic/claude-opus-4-6", providerID: "openrouter" },
+          version: "2.5.1",
+          projectID: "prj",
+          slug: "s",
+          ...extra,
+        }),
+      }
+    }
+
+    afterEach(() => {
+      config.session.enabled = false
+      createDocSpy.mockClear()
+      storageSets.length = 0
+    })
+
+    it("creates the session doc on session.created when sessions are enabled", async () => {
+      config.session.enabled = true
+      await queue.push(created("ses_a"))
+      await settle()
+
+      expect(createDocSpy).toHaveBeenCalledTimes(1)
+      const opts = createDocSpy.mock.calls[0][0]
+      expect(opts.sessionId).toBe("ses_a")
+      expect(opts.harness).toBe("opencode")
+      expect(opts.ocVersion).toBe("2.5.1")
+      expect(opts.started).toBe("2025-12-06T05:46:42.000Z")
+      expect(opts.model).toBe("openrouter/anthropic/claude-opus-4-6")
+      expect(opts.session).toEqual(config.session)
+      expect(opts.vault).toBe("TestVault")
+      expect(loadConfigDirs.at(-1)).toBe("/proj/session-a")
+      expect(storageSets).toContainEqual(["oc-sessiondoc:ses_a", "Claude/Sessions/ses_a.md"])
+    })
+
+    it("creates no session doc for child sessions or when disabled", async () => {
+      config.session.enabled = true
+      await queue.push(created("ses_child", { parentID: "ses_a" }))
+      await settle()
+      config.session.enabled = false
+      await queue.push(created("ses_a"))
+      await settle()
+      expect(createDocSpy).not.toHaveBeenCalled()
+      expect(storageSets).toEqual([])
+    })
+
+    it("logs a failed doc creation and still runs that session's later work", async () => {
+      config.session.enabled = true
+      createDocSpy.mockImplementationOnce(async () => {
+        throw new Error("obsidian exploded")
+      })
+      errorSpy.mockClear()
+      await queue.push(created("ses_after"))
+      await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_after" }))
+      const before = contextCalls.length
+      await settle()
+      expect(
+        errorSpy.mock.calls.some((c: unknown[]) => c[0] === "[capture-plan] session task failed:"),
+      ).toBe(true)
+      expect(contextCalls.length).toBe(before + 1)
+      expect(contextCalls.at(-1)).toBe("ses_after")
+    })
+
+    it("a hung doc creation does not block another session's capture", async () => {
+      config.session.enabled = true
+      createDocSpy.mockImplementationOnce(() => new Promise<string | null>(() => {}))
+      await queue.push(created("ses_hung"))
+      await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_b" }))
+      await settle()
+      expect(createDocSpy).toHaveBeenCalledTimes(1)
+      expect(contextCalls).toContain("ses_b")
+    })
+
+    it("runs a session's capture only after its doc creation settles", async () => {
+      config.session.enabled = true
+      const gate = deferred<string | null>()
+      createDocSpy.mockImplementationOnce(() => gate.promise)
+      await queue.push(created("ses_ser"))
+      await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_ser" }))
+      await settle()
+      expect(contextCalls).not.toContain("ses_ser")
+
+      gate.resolve("Claude/Sessions/ses_ser.md")
+      await settle()
+      expect(contextCalls).toContain("ses_ser")
+      expect(storageSets).toContainEqual(["oc-sessiondoc:ses_ser", "Claude/Sessions/ses_ser.md"])
+    })
   })
 
   it("cleanup aborts the event subscription", () => {
