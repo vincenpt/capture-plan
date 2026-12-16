@@ -461,4 +461,25 @@ describe("findOpenCodeSuperpowersWrites", () => {
 
     expect(findOpenCodeSuperpowersWrites(messages)).toEqual([])
   })
+
+  it("skips writes whose tool state reports an error (nothing reached disk)", () => {
+    const failed = {
+      type: "tool",
+      id: "call_w_err",
+      name: "write",
+      state: {
+        status: "error",
+        input: { path: "/r/docs/superpowers/plans/p.md", content: "# Failed Plan\n\nBody." },
+        error: "EACCES: permission denied",
+      },
+    }
+    const ok = v2Tool("write", {
+      path: "/r/docs/superpowers/specs/s.md",
+      content: "# Good Spec\n\nBody.",
+    })
+    const messages: OpenCodeMessage[] = [v2User("plan it"), v2Assistant([failed, ok])]
+
+    const writes = findOpenCodeSuperpowersWrites(messages)
+    expect(writes.map((w) => w.title)).toEqual(["Good Spec"])
+  })
 })

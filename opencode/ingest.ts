@@ -408,7 +408,8 @@ const DEFAULT_PLAN_PATTERN = "/superpowers/plans/"
  * Mirrors the Claude-side `findSuperpowersWrites`: `write` only (an `edit` to a plan is
  * plan *execution*, e.g. ticking checkboxes, not authoring), plan pattern checked before
  * spec. OpenCode on Windows reports backslash paths, so matching runs on a `/`-normalized
- * copy while `filePath` keeps the original. `index` is the message's index in `messages`.
+ * copy while `filePath` keeps the original. A `write` whose own tool state reports an error
+ * is skipped. `index` is the message's index in `messages`.
  */
 export function findOpenCodeSuperpowersWrites(
   messages: readonly OpenCodeMessage[],
@@ -426,6 +427,8 @@ export function findOpenCodeSuperpowersWrites(
     for (const part of messageParts(record)) {
       if (partKind(part) !== "tool") continue
       if (toolPartName(part)?.toLowerCase() !== "write") continue
+      // A failed write never reached disk, so it authored no spec/plan.
+      if (toolPartIsError(part)) continue
       const input = toolPartInput(part)
       const filePath = toolFilePath(input)
       if (!filePath || typeof input.content !== "string") continue

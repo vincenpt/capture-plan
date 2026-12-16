@@ -113,6 +113,22 @@ describe("writeOpenCodeSuperpowersPlan", () => {
     expect(content).toContain('plan: "[[')
   })
 
+  it("escapes double quotes in the plan title inside the spec's plan link", async () => {
+    const quoted: SuperpowersWrite = {
+      ...planWrite,
+      content: '# The "Fast" Cache Plan\n\nStep one: add a TTL to the cache layer.\n',
+    }
+    await writeOpenCodeSuperpowersPlan({
+      sessionId: "ses_abc",
+      writes: [specWrite, quoted],
+      config,
+      project: "repo",
+    })
+
+    const [, content] = createSpy.mock.calls[1]
+    expect(content).toContain('|The \\"Fast\\" Cache Plan]]"')
+  })
+
   it("counts the plan once when fresh and never on reuse", async () => {
     await writeOpenCodeSuperpowersPlan({
       sessionId: "ses_abc",

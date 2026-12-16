@@ -124,11 +124,13 @@ ${stripTitleLine(planContent)}
   const spec = specs[specs.length - 1]
   if (spec && spec !== primary) {
     const specTitle = extractTitle(spec.content)
+    // The title sits inside a YAML double-quoted string: escape its quotes.
+    const linkTitle = title.replace(/"/g, '\\"')
     const specNoteContent = `---
 type: spec
 date: ${dateKey}
 created: "[[${journalPath}|${datetime}]]"${project ? `\nproject: ${project}` : ""}
-plan: "[[${planPath}|${title}]]"
+plan: "[[${planPath}|${linkTitle}]]"
 source: superpowers
 ---
 # ${specTitle}
