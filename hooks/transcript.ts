@@ -867,6 +867,16 @@ export interface SuperpowersWrite {
   content: string
 }
 
+/** Title of a superpowers spec/plan write: the first `# ` heading, else the filename
+ *  minus `.md` and a leading `YYYY-MM-DD-`. */
+export function superpowersWriteTitle(filePath: string, content: string): string {
+  const titleMatch = content.match(/^#\s+(.+)/m)
+  if (titleMatch) return titleMatch[1].trim()
+  return (filePath.split(/[/\\]/).pop() ?? "")
+    .replace(/\.md$/, "")
+    .replace(/^\d{4}-\d{2}-\d{2}-/, "")
+}
+
 /** Scan transcript for Write tool_use blocks targeting superpowers spec/plan paths. */
 export function findSuperpowersWrites(
   entries: TranscriptEntry[],
@@ -889,13 +899,13 @@ export function findSuperpowersWrites(
       if (!type) continue
 
       const content = typeof block.input?.content === "string" ? block.input.content : ""
-      const titleMatch = content.match(/^#\s+(.+)/m)
-      const title = titleMatch
-        ? titleMatch[1].trim()
-        : (filePath.split(/[/\\]/).pop() ?? "")
-            .replace(/\.md$/, "")
-            .replace(/^\d{4}-\d{2}-\d{2}-/, "")
-      results.push({ index: i, type, filePath, title, content })
+      results.push({
+        index: i,
+        type,
+        filePath,
+        title: superpowersWriteTitle(filePath, content),
+        content,
+      })
     }
   }
 

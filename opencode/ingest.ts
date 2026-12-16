@@ -14,14 +14,16 @@
 // degrades to a zero/empty value, never to an exception.
 
 import { normalizeModelId } from "../hooks/lib/text.ts"
-import type {
-  McpServerInfo,
-  TokenUsage,
-  ToolLog,
-  ToolLogEntry,
-  ToolUseRecord,
-  TranscriptStats,
-  TurnLogEntry,
+import {
+  type McpServerInfo,
+  type SuperpowersWrite,
+  superpowersWriteTitle,
+  type TokenUsage,
+  type ToolLog,
+  type ToolLogEntry,
+  type ToolUseRecord,
+  type TranscriptStats,
+  type TurnLogEntry,
 } from "../hooks/transcript.ts"
 
 /** Tool names (lowercase) that indicate real execution activity rather than read-only exploration.
@@ -395,6 +397,56 @@ export function collectOpenCodeCapture(
     toolLog: buildToolLog(turns, flatTools, messageTimestamps),
     skillNames,
   }
+}
+
+const DEFAULT_SPEC_PATTERN = "/superpowers/specs/"
+const DEFAULT_PLAN_PATTERN = "/superpowers/plans/"
+
+/**
+ * Find `write` tool calls that target a superpowers spec or plan path.
+ *
+ * Mirrors the Claude-side `findSuperpowersWrites`: `write` only (an `edit` to a plan is
+ * plan *execution*, e.g. ticking checkboxes, not authoring), plan pattern checked before
+ * spec. OpenCode on Windows reports backslash paths, so matching runs on a `/`-normalized
+ * copy while `filePath` keeps the original. `index` is the message's index in `messages`.
+ */
+export function findOpenCodeSuperpowersWrites(
+  messages: readonly OpenCodeMessage[],
+  specPattern?: string,
+  planPattern?: string,
+): SuperpowersWrite[] {
+  const sp = specPattern || DEFAULT_SPEC_PATTERN
+  const pp = planPattern || DEFAULT_PLAN_PATTERN
+  const results: SuperpowersWrite[] = []
+  if (!Array.isArray(messages)) return results
+
+  for (let index = 0; index < messages.length; index++) {
+    const record = asRecord(messages[index])
+    if (!record) continue
+    for (const part of messageParts(record)) {
+      if (partKind(part) !== "tool") continue
+      if (toolPartName(part)?.toLowerCase() !== "write") continue
+      const input = toolPartInput(part)
+      const filePath = toolFilePath(input)
+      if (!filePath || typeof input.content !== "string") continue
+
+      const normalized = filePath.replace(/\\/g, "/")
+      let type: "spec" | "plan" | null = null
+      if (normalized.includes(pp)) type = "plan"
+      else if (normalized.includes(sp)) type = "spec"
+      if (!type) continue
+
+      results.push({
+        index,
+        type,
+        filePath,
+        title: superpowersWriteTitle(filePath, input.content),
+        content: input.content,
+      })
+    }
+  }
+
+  return results
 }
 
 /** Build the chronological tool log: one turn per assistant message with tool parts. */

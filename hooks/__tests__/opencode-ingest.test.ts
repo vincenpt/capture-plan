@@ -7,6 +7,7 @@
 import { describe, expect, it } from "bun:test"
 import {
   collectOpenCodeCapture,
+  findOpenCodeSuperpowersWrites,
   normalizeOpenCodeModel,
   type OpenCodeCapture,
   type OpenCodeMessage,
@@ -394,5 +395,70 @@ describe("collectOpenCodeCapture — OpenCode 2.5.1 message shapes", () => {
     expect(capture.lastReply).toBe("Fixed it.")
     expect(capture.narrativeText).toBe("Fixed it.")
     expect(capture.toolLog.turns.length).toBe(1)
+  })
+})
+
+describe("findOpenCodeSuperpowersWrites", () => {
+  it("classifies a write to a Windows superpowers plan path", () => {
+    const filePath = "C:\\repo\\docs\\superpowers\\plans\\2026-12-16-cache-ttl.md"
+    const content = "# Cache TTL Plan\n\nSteps..."
+    const messages: OpenCodeMessage[] = [
+      v2User("plan it"),
+      v2Assistant([v2Tool("write", { path: filePath, content })]),
+    ]
+
+    expect(findOpenCodeSuperpowersWrites(messages)).toEqual([
+      { index: 1, type: "plan", filePath, title: "Cache TTL Plan", content },
+    ])
+  })
+
+  it("ignores edits to a superpowers plan (executing a plan is not writing one)", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("execute it"),
+      v2Assistant([
+        v2Tool("edit", {
+          path: "/r/docs/superpowers/plans/x.md",
+          oldString: "- [ ]",
+          newString: "- [x]",
+        }),
+      ]),
+    ]
+
+    expect(findOpenCodeSuperpowersWrites(messages)).toEqual([])
+  })
+
+  it("classifies spec writes and titles them from the filename when there is no heading", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("spec it"),
+      v2Assistant([
+        v2Tool("write", {
+          path: "/r/docs/superpowers/specs/2026-12-15-design.md",
+          content: "no heading",
+        }),
+      ]),
+    ]
+
+    const [write] = findOpenCodeSuperpowersWrites(messages)
+    expect(write?.type).toBe("spec")
+    expect(write?.title).toBe("design")
+  })
+
+  it("honours configured patterns", () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("plan it"),
+      v2Assistant([v2Tool("write", { path: "/r/my/plans/p.md", content: "# P" })]),
+    ]
+
+    const writes = findOpenCodeSuperpowersWrites(messages, "/my/specs/", "/my/plans/")
+    expect(writes.map((w) => w.type)).toEqual(["plan"])
+    expect(findOpenCodeSuperpowersWrites(messages)).toEqual([])
+  })
+
+  it("skips writes whose content is not a string", () => {
+    const messages: OpenCodeMessage[] = [
+      v2Assistant([v2Tool("write", { path: "/r/docs/superpowers/plans/p.md" })]),
+    ]
+
+    expect(findOpenCodeSuperpowersWrites(messages)).toEqual([])
   })
 })
