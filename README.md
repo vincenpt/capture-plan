@@ -139,7 +139,17 @@ When a run in a session finishes successfully, the plugin reads that session's m
 - `tools-log.md` — chronological tool call log
 - a `done` revision in the session's daily journal callout
 
-There is **no plan capture** for OpenCode: it has no `ExitPlanMode`, so no `plan.md`, `spec.md`, or `agents/` notes are produced. Capture is idempotent — a later idle with no new messages writes nothing, while new messages re-capture in place in the same directory.
+OpenCode has no `ExitPlanMode`, so an ordinary session produces no `plan.md`. **Superpowers sessions are the exception:** when the agent `write`s a spec or plan under `/superpowers/specs/` or `/superpowers/plans/` (configurable via `superpowers_spec_pattern` / `superpowers_plan_pattern`), the same directory also gets `plan.md` (and a sibling `spec.md` when both were written) with `source: superpowers`, plus a plan revision in the journal callout — mirroring the Claude Code superpowers capture. A later spec or plan write in the same session updates those notes in place. Subagent (`agents/`) notes are not produced.
+
+Capture is idempotent — a later run with no new messages writes nothing, while new messages re-capture in place in the same directory.
+
+With `[session] enabled = true`, each top-level OpenCode session also gets a **session document** (created when the session starts, or on its first capture), back-linked from its plan, summary and tools notes, with `harness: opencode` / `oc_version` in its frontmatter.
+
+The plugin also registers three skills (OpenCode skill ids are global, hence the prefix) — mention one in a prompt to use it:
+
+- `@capture-plan-config-print` — every config option with its effective value and source layer
+- `@capture-plan-session-print` — the current session's id, model, duration, tokens and top tools
+- `@capture-plan-session on` / `off` (or bare, to toggle) — turn session documents on or off
 
 ### OpenCode configuration
 

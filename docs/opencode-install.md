@@ -2,7 +2,7 @@
 
 `capture-plan-opencode` is the OpenCode server plugin for [capture-plan](../README.md). It captures OpenCode sessions into the **same** Obsidian vault as the Claude Code plugin — execution `summary.md`, `tools-stats.md`, `tools-log.md`, and a daily-journal entry — under the same configured paths, with `harness: opencode` / `oc_version` frontmatter so the two harnesses stay distinguishable in Obsidian Bases.
 
-It does **not** capture plan notes (OpenCode has no `ExitPlanMode`), `spec.md`, or subagent notes.
+OpenCode has no `ExitPlanMode`, so ordinary sessions get no plan note. Superpowers sessions do: a `write` to a superpowers spec or plan path (`/superpowers/specs/`, `/superpowers/plans/`) also produces `plan.md` and a sibling `spec.md` in the capture directory, plus a plan revision in the journal. With `[session] enabled = true` each session also gets a session document. Subagent notes are not captured.
 
 ## Prerequisites
 
@@ -92,6 +92,7 @@ vault = "Personal"
 2. Run a trivial edit so the session actually does work ("add a blank line to README and commit").
 3. Let the run finish (the capture fires on `session.execution.succeeded`).
 4. Check the vault: under `<vault>/<plan.path>/<date>/<counter>-<slug>/` you should see `summary.md`, `tools-stats.md`, `tools-log.md` (no `plan.md`), and a "done" entry in today's journal. The summary's frontmatter should read `type: summary`, `harness: opencode`, `oc_version: "<version>"`, and `source: opencode`.
+5. Optionally, verify superpowers capture: a session that writes a superpowers spec and plan (e.g. via the brainstorming and writing-plans skills) also produces `plan.md` and `spec.md` in that directory, with `source: superpowers`, and its summary links the plan.
 
 ## Skills
 
