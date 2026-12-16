@@ -35,6 +35,10 @@ const CAPTURE_EVENT_TYPES: string[] = [
 /** True once the managed Bases have been synced for this plugin process. */
 let basesSynced = false
 
+/** The sync currently running, if any — shared so overlapping triggers (setup plus an
+ *  early `session.created`) never run two reconciliations against the vault at once. */
+let basesSyncInFlight: Promise<void> | null = null
+
 /** One server event yielded by `ctx.event.subscribe()`. Payload fields may be present
  *  top-level or nested under `properties` depending on the OpenCode version, so every
  *  read goes through {@link readEventString}. */
@@ -57,15 +61,21 @@ interface PluginContext extends CorePluginContext {
 
 /** Sync the managed Bases, closing the gate only when a sync actually ran. A disabled or
  *  failed sync leaves the gate open so the `session.created` re-check can retry on a later
- *  session. Never throws. */
-async function syncBasesOnce(config: Config): Promise<void> {
-  if (basesSynced) return
-  try {
-    const result = await syncBasesAsync(config, BASES_DEBUG_LOG)
-    if (result.synced) basesSynced = true
-  } catch {
-    // Leave basesSynced false so the session.created re-check can retry.
-  }
+ *  session. Concurrent callers share the in-flight run. Never rejects. */
+function syncBasesOnce(config: Config): Promise<void> {
+  if (basesSynced) return Promise.resolve()
+  if (basesSyncInFlight) return basesSyncInFlight
+  basesSyncInFlight = (async () => {
+    try {
+      const result = await syncBasesAsync(config, BASES_DEBUG_LOG)
+      if (result.synced) basesSynced = true
+    } catch {
+      // Leave basesSynced false so the session.created re-check can retry.
+    } finally {
+      basesSyncInFlight = null
+    }
+  })()
+  return basesSyncInFlight
 }
 
 /** Read a string field from an event, checking both the top level and `properties`. */
@@ -103,7 +113,9 @@ async function handleEvent(
     return
   }
   if (event.type === "session.created") {
-    await syncBasesOnce(config)
+    // Fire-and-forget: a slow or hung Obsidian CLI must not hold up idle captures queued
+    // behind this event on the same subscription.
+    void syncBasesOnce(config)
   }
 }
 
@@ -143,7 +155,9 @@ export default Plugin.define({
     const config = await loadConfig(ctx.location.directory)
     setHarnessInfoProvider(() => ({ harness: "opencode", version: ctx.app.version }))
     setSummarizer(makeOpenCodeSummarizer(ctx, config))
-    await syncBasesOnce(config)
+    // Not awaited: each Obsidian CLI call may take up to its watchdog timeout, and setup
+    // must not stall OpenCode's server start on the vault.
+    void syncBasesOnce(config)
 
     return subscribe(ctx, config)
   },

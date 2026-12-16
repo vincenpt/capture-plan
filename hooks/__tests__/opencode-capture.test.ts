@@ -115,8 +115,12 @@ function makePluginStub(messages: () => OpenCodeMessage[]): {
 }
 
 /** Catch-all spawn spy: records every Obsidian CLI call, serves a sibling dir to `folders`
- *  (so a fresh capture allocates `008-`), and succeeds silently on everything else. */
-function installRecorder(): { restore: () => void; calls: string[][] } {
+ *  (so a fresh capture allocates `008-`), and succeeds silently on everything else.
+ *  `fail` lets a test force a non-zero exit for selected calls. */
+function installRecorder(fail?: (cmd: string[]) => boolean): {
+  restore: () => void
+  calls: string[][]
+} {
   const calls: string[][] = []
   const spy = spyOn(spawn, "runCommand").mockImplementation((cmd: string[]) => {
     calls.push([...cmd])
@@ -124,6 +128,10 @@ function installRecorder(): { restore: () => void; calls: string[][] } {
     if (cmd.includes("folders")) {
       const folderArg = cmd.find((c) => c.startsWith("folder=")) ?? ""
       result.stdout = `${folderArg.slice("folder=".length)}/007-existing`
+    }
+    if (fail?.(cmd)) {
+      result.exitCode = 1
+      result.success = false
     }
     const stream = (text: string) =>
       new ReadableStream<Uint8Array>({
@@ -257,6 +265,25 @@ describe("makeOpenCodeSummarizer", () => {
     expect(session?.tags).toBe("tag-a,tag-b")
   })
 
+  it("summarize honors a configured providerID/modelID summarize_model", async () => {
+    const s = makeOpenCodeSummarizer(stubCtx(["x", "y"]), {
+      ...config,
+      summarize_model: "anthropic/claude-haiku-4-5",
+    })
+    await s.summarize("c", "s")
+    expect(lastModel).toEqual({ providerID: "anthropic", id: "claude-haiku-4-5" })
+  })
+
+  it("summarize keeps a bare model id intact instead of duplicating it as the provider", async () => {
+    const s = makeOpenCodeSummarizer(stubCtx(["x", "y"]), {
+      ...config,
+      summarize_model: "gpt-4o-mini",
+    })
+    await s.summarize("c", "s")
+    expect(lastModel?.id).toBe("gpt-4o-mini")
+    expect(lastModel?.providerID).not.toBe("gpt-4o-mini")
+  })
+
   it("summarizeSession returns null when generation throws", async () => {
     const failing: PluginContext = {
       ...stubCtx([]),
@@ -378,5 +405,76 @@ describe("onSessionIdle", () => {
     loadSpy.mockRestore()
     summarizeSpy.mockRestore()
     sessionSummarizeSpy.mockRestore()
+  })
+
+  it("(e) a session with no execution tool and no assistant text writes nothing", async () => {
+    const messages: OpenCodeMessage[] = [user("hello?")]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+
+    await onSessionIdle(ctx, { sessionID: "oc-session-5", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    expect(calls.length).toBe(0)
+    expect(storage.size).toBe(0)
+  })
+
+  it("(f) a failed summary write is retried into the SAME directory on the next idle", async () => {
+    const messages = makeMessages()
+    const { ctx, storage } = makePluginStub(() => messages)
+    let failSummary = true
+    const isSummaryCreate = (cmd: string[]) =>
+      cmd.includes("create") && cmd.some((a) => a.startsWith("path=") && a.endsWith("/summary"))
+    const { restore, calls } = installRecorder((cmd) => failSummary && isSummaryCreate(cmd))
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+
+    const ev = { sessionID: "oc-session-6", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+
+    // Summary failed: no idempotency watermark may be recorded (so the retry is not skipped).
+    const afterFailure = storage.get("oc-capture:oc-session-6") as
+      | { messageCount: number }
+      | undefined
+    expect(afterFailure?.messageCount ?? -1).not.toBe(messages.length)
+    const firstDir = dirOf(createCallsFor(calls, "summary")[0], "summary")
+
+    failSummary = false
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    const summaries = createCallsFor(calls, "summary")
+    expect(summaries.length).toBe(2)
+    // The retry must not allocate a fresh counter directory (orphaning the first state.md).
+    expect(dirOf(summaries[1], "summary")).toBe(firstDir)
+    expect(calls.filter((c) => c.includes("folders")).length).toBe(1)
+    const stored = storage.get("oc-capture:oc-session-6") as { messageCount: number }
+    expect(stored.messageCount).toBe(messages.length)
+    // The failed attempt never reached the journal, so the successful retry counts it once.
+    const plansSets = calls.filter((c) => c.includes("property:set") && c.includes("name=plans"))
+    expect(plansSets.length).toBe(1)
+  })
+
+  it("(g) a re-capture does not increment the journal `plans` counter again", async () => {
+    const messages = makeMessages()
+    const { ctx } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const plansSets = () =>
+      calls.filter((c) => c.includes("property:set") && c.includes("name=plans")).length
+
+    const ev = { sessionID: "oc-session-7", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    expect(plansSets()).toBe(1)
+
+    messages.push(editTurn("call_2", "/proj/src/b.ts"))
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(createCallsFor(calls, "summary").length).toBe(2)
+    expect(plansSets()).toBe(1)
   })
 })

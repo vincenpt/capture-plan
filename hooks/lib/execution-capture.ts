@@ -89,6 +89,9 @@ export interface ExecutionCaptureInput {
   stopTimestamp: string
   /** Non-sidechain assistant turns in the execution phase (stop-event stat). */
   turnCount?: number
+  /** Increment the journal's `plans` counter (default true). Pass false for an in-place
+   *  re-capture of a directory that was already counted, so re-captures don't inflate it. */
+  incrementPlans?: boolean
 }
 
 /** Outcome of {@link writeExecutionCapture}. */
@@ -134,6 +137,7 @@ export async function writeExecutionCapture(
     project,
     stopTimestamp,
     turnCount = 0,
+    incrementPlans = true,
   } = input
 
   const duration = formatDuration(durationMs)
@@ -386,12 +390,14 @@ ${contextText || "_No context captured_"}
       journalPath,
       { date: state.date_key, day: getDayName(), project, tags: newTags },
       config.vault,
+      { incrementPlans },
     )
   } else {
     updateJournalFrontmatter(
       journalPath,
       { date: state.date_key, day: getDayName(), project, tags: newTags },
       config.vault,
+      { incrementPlans },
     )
   }
 

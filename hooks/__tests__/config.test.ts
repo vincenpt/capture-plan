@@ -308,6 +308,29 @@ describe("loadConfig – stray top-level scalar recovery", () => {
 })
 
 describe("loadConfig – session journal keys", () => {
+  // Isolate from the developer's real user-global config: [session] is deep-merged across
+  // layers, so a machine-wide `journal = true` would otherwise leak into the "off" case.
+  preserveEnv("LOCALAPPDATA")
+  preserveEnv("HOME")
+  let isolatedUserDir = ""
+  beforeEach(() => {
+    isolatedUserDir = mkdtempSync(join(tmpdir(), "capture-plan-no-user-config-"))
+    process.env.LOCALAPPDATA = isolatedUserDir
+    process.env.HOME = isolatedUserDir
+  })
+  afterEach(() => {
+    rmSync(isolatedUserDir, { recursive: true, force: true })
+  })
+
+  it("reads the user-global layer from the environment in effect at call time", async () => {
+    const userDir = getUserConfigDir()
+    expect(userDir.startsWith(isolatedUserDir)).toBe(true)
+    mkdirSync(userDir, { recursive: true })
+    writeFileSync(join(userDir, "config.toml"), "[session]\nenabled = true\njournal = true\n")
+    const config = await loadConfig(makeProjectDir("sj-user", "[session]\nenabled = true\n"))
+    expect(config.session.journal).toBe(true)
+  })
+
   it("session.journal resolves true only when explicitly set", async () => {
     const on = await loadConfig(
       makeProjectDir("sj-on", "[session]\nenabled = true\njournal = true\n"),

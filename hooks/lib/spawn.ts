@@ -36,7 +36,8 @@ function toWebStream(stream: Readable | null): ReadableStream<Uint8Array> {
       },
     })
   }
-  return Readable.toWeb(stream) as ReadableStream<Uint8Array>
+  // Node types toWeb() as ReadableStream<any>; the byte payload is Uint8Array at runtime.
+  return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>
 }
 
 /** Resolve Obsidian's console client instead of its GUI executable on Windows. */

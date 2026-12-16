@@ -71,3 +71,34 @@ describe("runCommand", () => {
     expect(typeof settled).toBe("number")
   })
 })
+
+describe("missing executable", () => {
+  // The Obsidian / claude CLIs may simply not be installed; the wrapper must report a
+  // failure rather than throw (or, for the async form, leave `exited` pending forever).
+  const MISSING = "capture-plan-definitely-missing-binary-xyz"
+
+  it("runCommandSync reports failure with exit code 1", () => {
+    const result = runCommandSync([MISSING, "--version"])
+    expect(result.success).toBe(false)
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout).toBe("")
+  })
+
+  it("runCommand resolves exited with 1 instead of throwing", async () => {
+    const handle = runCommand([MISSING, "--version"])
+    const settled = await Promise.race([
+      handle.exited,
+      new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5000)),
+    ])
+    expect(settled).toBe(1)
+  })
+
+  it("runCommand with stdin input still settles with 1", async () => {
+    const handle = runCommand([MISSING], { input: "payload" })
+    const settled = await Promise.race([
+      handle.exited,
+      new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5000)),
+    ])
+    expect(settled).toBe(1)
+  })
+})

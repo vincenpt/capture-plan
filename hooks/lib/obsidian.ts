@@ -50,10 +50,10 @@ export async function runObsidianAsync(
   vault?: string,
   timeoutMs: number = OBSIDIAN_ASYNC_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const cmd = obsidianArgs(args, vault)
     const proc = runCommand(cmd)
-    let timer: ReturnType<typeof setTimeout> | undefined
     const watchdog = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => {
         proc.kill()
@@ -66,7 +66,6 @@ export async function runObsidianAsync(
       proc.exited,
     ])
     const result = await Promise.race([completion, watchdog])
-    clearTimeout(timer)
     if (result === "timeout") {
       return { stdout: "", stderr: `timed out after ${timeoutMs}ms`, exitCode: 1 }
     }
@@ -76,7 +75,13 @@ export async function runObsidianAsync(
     const exitCode = rawExit !== 0 || stdout.startsWith("Error:") ? 1 : 0
     return { stdout, stderr, exitCode }
   } catch {
+    // e.g. Bun throws synchronously reading the streams of a child that failed to spawn
+    // (CLI not on PATH).
     return { stdout: "", stderr: "", exitCode: 1 }
+  } finally {
+    // Always disarm the watchdog — a leaked timer would kill a finished process later and
+    // keep a short-lived hook process alive for the full timeout.
+    clearTimeout(timer)
   }
 }
 

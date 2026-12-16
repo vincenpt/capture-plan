@@ -129,8 +129,6 @@ export function userGlobalConfigPath(): string {
   return join(getUserConfigDir(), "config.toml")
 }
 
-const USER_GLOBAL_CONFIG = userGlobalConfigPath()
-
 const DEFAULT_PLAN_PATH = "Claude/Plans"
 const DEFAULT_JOURNAL_PATH = "Claude/Journal"
 const DEFAULT_SKILLS_PATH = "Claude/Skills"
@@ -248,7 +246,9 @@ function resolveScheme(raw: unknown): DateScheme {
 /** Load plugin configuration by merging the cascade (plugin default, user global, then the project-local `.claude` and `.opencode` layers). */
 export async function loadConfig(cwd?: string): Promise<Config> {
   const pluginDefault = await loadToml(PLUGIN_DEFAULT_CONFIG)
-  const userGlobal = await loadToml(USER_GLOBAL_CONFIG)
+  // Resolved per call (not at import) so the environment in effect now — e.g. a test's
+  // isolated LOCALAPPDATA/HOME — decides which user-global file is read.
+  const userGlobal = await loadToml(userGlobalConfigPath())
   const projectLayers = cwd ? await loadProjectConfigLayers(cwd) : []
   const claudeProject = projectLayers[0] ?? null
   const opencodeProject = projectLayers[1] ?? null

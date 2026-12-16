@@ -114,10 +114,13 @@ function makeInput(overrides: Partial<ExecutionCaptureInput> = {}): ExecutionCap
 function installRecorder(opts: { failSummaryCreate?: boolean } = {}): {
   restore: () => void
   calls: string[][]
+  syncCalls: string[][]
 } {
   const calls: string[][] = []
+  const syncCalls: string[][] = []
   const syncSpy = spyOn(spawn, "runCommandSync").mockImplementation(((cmd: string[]) => {
     calls.push([...cmd])
+    syncCalls.push([...cmd])
     const result: SpawnResult = { exitCode: 0, success: true, stdout: "", stderr: "" }
     if (opts.failSummaryCreate) {
       const pathArg = cmd.find((a) => a.startsWith("path=")) ?? ""
@@ -154,6 +157,7 @@ function installRecorder(opts: { failSummaryCreate?: boolean } = {}): {
       asyncSpy.mockRestore()
     },
     calls,
+    syncCalls,
   }
 }
 
@@ -271,5 +275,45 @@ describe("writeExecutionCapture", () => {
     expect(summaryContent).toContain("harness: opencode")
     expect(summaryContent).toContain('oc_version: "0.1.0"')
     expect(summaryContent).not.toContain('plan: "')
+  })
+
+  it("increments the journal plans counter by default", async () => {
+    const { restore, calls } = installRecorder()
+    await writeExecutionCapture(makeInput())
+    restore()
+
+    expect(calls.some((c) => c.includes("property:set") && c.includes("name=plans"))).toBe(true)
+  })
+
+  it("leaves the journal plans counter alone when incrementPlans is false", async () => {
+    const { restore, calls } = installRecorder()
+    const result = await writeExecutionCapture(makeInput({ incrementPlans: false }))
+    restore()
+
+    expect(result).not.toBeNull()
+    expect(calls.some((c) => c.includes("name=plans"))).toBe(false)
+    // The rest of the journal frontmatter is still maintained.
+    expect(calls.some((c) => c.includes("property:set") && c.includes("name=type"))).toBe(true)
+  })
+
+  it("routes every vault call through the non-blocking spawn for opencode source", async () => {
+    const { restore, calls, syncCalls } = installRecorder()
+    const result = await writeExecutionCapture(
+      makeInput({
+        state: makeState({
+          source: "opencode",
+          harness: "opencode",
+          cc_version: undefined,
+          oc_version: "0.1.0",
+        }),
+        vaultPath: "/nonexistent-vault-root",
+      }),
+    )
+    restore()
+
+    expect(result).not.toBeNull()
+    expect(calls.length).toBeGreaterThan(0)
+    // A blocking spawnSync would stall OpenCode's long-lived server event loop.
+    expect(syncCalls).toEqual([])
   })
 })

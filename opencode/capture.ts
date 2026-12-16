@@ -90,13 +90,19 @@ interface OpenCodeCaptureStorage {
   title?: string
 }
 
+/** Provider used when `summarize_model` carries no `providerID/` prefix. */
+const DEFAULT_SUMMARIZE_PROVIDER = "openrouter"
+
 /** Parse a `providerID/rest` model id into a `{ providerID, id }` reference, defaulting to
- *  the OpenRouter flash model when the config omits one. */
+ *  the OpenRouter flash model when the config omits one. A bare id with no `/` is kept
+ *  whole as the model id under the default provider (never duplicated as the provider). */
 function summarizeModelRef(config: Config): SummarizerModelRef {
   const raw = (config.summarize_model ?? DEFAULT_SUMMARIZE_MODEL).trim()
-  const [providerID, ...rest] = raw.split("/")
-  const id = rest.join("/")
-  return { providerID: providerID || "openrouter", id: id || raw }
+  const slash = raw.indexOf("/")
+  if (slash <= 0 || slash === raw.length - 1) {
+    return { providerID: DEFAULT_SUMMARIZE_PROVIDER, id: raw.replace(/^\/+|\/+$/g, "") }
+  }
+  return { providerID: raw.slice(0, slash), id: raw.slice(slash + 1) }
 }
 
 /** Narrow the raw `ctx.session.context()` result (an array, or an object wrapping one
@@ -315,11 +321,22 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     project,
     stopTimestamp: new Date().toISOString(),
     turnCount: cap.toolLog.turns.length,
+    // Count the directory in the journal only on its first successful capture: a later
+    // re-capture (watermark > 0) rewrites a directory the journal already counted, while a
+    // retry after a failed first attempt (pinned dir, watermark still 0) has not been counted.
+    incrementPlans: (stored?.messageCount ?? 0) === 0,
   })
   if (result === null) {
     // Summary write failed: the shared writer keeps `state.md` as the durable retry
-    // marker. Do NOT persist the idempotency record, so a later idle with the same
-    // message count retries the summary instead of short-circuiting and losing it.
+    // marker. Do NOT advance the message-count watermark, so a later idle with the same
+    // count retries the summary instead of short-circuiting and losing it — but DO pin
+    // the allocated directory/title, so the retry rewrites this directory (and its
+    // state.md) rather than allocating a fresh counter and orphaning this one.
+    await ctx.storage.set(storageKey, {
+      messageCount: stored?.messageCount ?? 0,
+      planDir: state.plan_dir,
+      title: state.plan_title,
+    })
     return
   }
 
