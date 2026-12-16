@@ -6,6 +6,9 @@
 // the journal "done" callout, state.md consumption, and the CaptureResult flags.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { existsSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { type ExecutionCaptureInput, writeExecutionCapture } from "../lib/execution-capture.ts"
 import * as spawn from "../lib/spawn.ts"
 import type { Config, SessionState } from "../shared.ts"
@@ -337,5 +340,51 @@ describe("writeExecutionCapture", () => {
     const summaryContent = contentOf(createCallsFor(calls, "/summary")[0])
     expect(summaryContent).toContain("harness: opencode")
     expect(summaryContent).toContain(`plan: "[[${PLAN_DIR}/plan|`)
+  })
+
+  describe("session.enabled gate", () => {
+    const eventsFile = join(tmpdir(), `capture-plan-events-${SESSION_ID}.jsonl`)
+    const sessionConfig = (enabled: boolean): Config => ({
+      ...config,
+      session: { enabled, path: "Claude/Sessions" },
+    })
+
+    beforeEach(() => rmSync(eventsFile, { force: true }))
+    afterEach(() => rmSync(eventsFile, { force: true }))
+
+    for (const harness of ["claude", "opencode"] as const) {
+      it(`writes no session doc and leaves no event buffer when sessions are disabled (${harness})`, async () => {
+        const { restore, calls } = installRecorder()
+        const result = await writeExecutionCapture(
+          makeInput({
+            config: sessionConfig(false),
+            state: makeState(
+              harness === "opencode"
+                ? { harness, cc_version: undefined, oc_version: "2.5.1" }
+                : { harness },
+            ),
+          }),
+        )
+        restore()
+
+        expect(result).not.toBeNull()
+        expect(calls.some((c) => c.some((a) => a.includes("Claude/Sessions")))).toBe(false)
+        expect(existsSync(eventsFile)).toBe(false)
+      })
+    }
+
+    it("upserts the session doc when sessions are enabled", async () => {
+      const { restore, calls } = installRecorder()
+      const result = await writeExecutionCapture(makeInput({ config: sessionConfig(true) }))
+      restore()
+
+      expect(result).not.toBeNull()
+      const sessionCreates = calls.filter(
+        (c) =>
+          c.includes("create") &&
+          c.some((a) => a.startsWith("path=") && a.includes("Claude/Sessions")),
+      )
+      expect(sessionCreates.length).toBeGreaterThan(0)
+    })
   })
 })

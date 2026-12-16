@@ -401,56 +401,59 @@ ${contextText || "_No context captured_"}
     )
   }
 
-  // Build enriched stop event with execution stats
-  const stopText = formatStopText({
-    durationMs: transcriptStats?.durationMs,
-    turns: turnCount,
-    totalToolCalls: transcriptStats?.totalToolCalls,
-    mcpServerCount: transcriptStats?.mcpServers.length,
-    skillCount: skillInvocations.length,
-  })
-  appendEvent(sessionId, {
-    ts: stopTimestamp,
-    type: "stop",
-    ...(stopText ? { text: stopText } : {}),
-    ...(lastMessage ? { message: lastMessage } : {}),
-  })
+  // Session docs are opt-in: gate the stop event, buffer flush and upsert together so a
+  // disabled session neither writes a doc nor leaves a temp events file behind.
+  if (config.session.enabled === true) {
+    const stopText = formatStopText({
+      durationMs: transcriptStats?.durationMs,
+      turns: turnCount,
+      totalToolCalls: transcriptStats?.totalToolCalls,
+      mcpServerCount: transcriptStats?.mcpServers.length,
+      skillCount: skillInvocations.length,
+    })
+    appendEvent(sessionId, {
+      ts: stopTimestamp,
+      type: "stop",
+      ...(stopText ? { text: stopText } : {}),
+      ...(lastMessage ? { message: lastMessage } : {}),
+    })
 
-  // Create/update session document with all back-links and flush buffered events
-  const planNoteName = state.source === "skill" ? "activity" : "plan"
-  const pendingEvents = readAndClearEvents(sessionId)
-  const upsert = state.harness === "opencode" ? upsertSessionDocAsync : upsertSessionDoc
-  await upsert({
-    sessionId,
-    session: config.session,
-    vault: config.vault,
-    project,
-    sessionDocPath,
-    summaries: [{ path: summaryPath, title: `Done: ${state.plan_title}` }],
-    ...(toolsNoteContent
-      ? {
-          toolsStats: [
-            {
-              path: `${state.plan_dir}/tools-stats`,
-              title: `Session Tools: ${state.plan_title}`,
-            },
-          ],
-        }
-      : {}),
-    ...(toolsLogResult
-      ? {
-          toolsLogs: [
-            { path: `${state.plan_dir}/tools-log`, title: `Tool Log: ${state.plan_title}` },
-          ],
-        }
-      : {}),
-    ...(state.source === "skill"
-      ? { activities: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }
-      : state.source === "opencode"
-        ? {}
-        : { plans: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }),
-    events: pendingEvents,
-  })
+    // Create/update session document with all back-links and flush buffered events
+    const planNoteName = state.source === "skill" ? "activity" : "plan"
+    const pendingEvents = readAndClearEvents(sessionId)
+    const upsert = state.harness === "opencode" ? upsertSessionDocAsync : upsertSessionDoc
+    await upsert({
+      sessionId,
+      session: config.session,
+      vault: config.vault,
+      project,
+      sessionDocPath,
+      summaries: [{ path: summaryPath, title: `Done: ${state.plan_title}` }],
+      ...(toolsNoteContent
+        ? {
+            toolsStats: [
+              {
+                path: `${state.plan_dir}/tools-stats`,
+                title: `Session Tools: ${state.plan_title}`,
+              },
+            ],
+          }
+        : {}),
+      ...(toolsLogResult
+        ? {
+            toolsLogs: [
+              { path: `${state.plan_dir}/tools-log`, title: `Tool Log: ${state.plan_title}` },
+            ],
+          }
+        : {}),
+      ...(state.source === "skill"
+        ? { activities: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }
+        : state.source === "opencode"
+          ? {}
+          : { plans: [{ path: `${state.plan_dir}/${planNoteName}`, title: state.plan_title }] }),
+      events: pendingEvents,
+    })
+  }
 
   // Consume the state.md marker only on full success (summary written). The harness-specific
   // re-capture watermark bookkeeping happens in the caller after this returns.
