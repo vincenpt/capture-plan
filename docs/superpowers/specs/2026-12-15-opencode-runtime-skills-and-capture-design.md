@@ -377,6 +377,8 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
   prior `source: "opencode"` capture, reuse it and morph in place (resolution #5) rather
   than allocating a new directory; otherwise allocate fresh. Extend the idempotency record
   to carry the capture kind (`opencode` | `superpowers`) plus the retained `planDir`/`title`.
+- Re-runs without new superpowers writes reuse the state as `source: superpowers` without
+  rewriting the plan (`spWriteCount` watermark), mirroring Claude's `decideRecapture`.
 - **Plan-counter rule (review M2).** The journal `plans` counter is incremented exactly once
   per directory. Claude does this in the superpowers builder (`incrementPlans: !reuse`) and
   never in the execution writer. The OpenCode `onSessionIdle` currently passes

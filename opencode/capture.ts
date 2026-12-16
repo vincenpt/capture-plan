@@ -33,7 +33,13 @@ import {
   toSlug,
 } from "../hooks/lib/text.ts"
 import type { Config, SessionState } from "../hooks/lib/types.ts"
-import { collectOpenCodeCapture, type OpenCodeCapture, type OpenCodeMessage } from "./ingest.ts"
+import {
+  collectOpenCodeCapture,
+  findOpenCodeSuperpowersWrites,
+  type OpenCodeCapture,
+  type OpenCodeMessage,
+} from "./ingest.ts"
+import { writeOpenCodeSuperpowersPlan } from "./superpowers.ts"
 
 /** Capture trigger routed by the entrypoint when a session's run succeeds: the session id
  *  plus the session's own working directory (resolved via `ctx.session.get`). */
@@ -89,7 +95,14 @@ interface OpenCodeCaptureStorage {
   messageCount: number
   planDir?: string
   title?: string
+  /** Kind of the last capture into `planDir` (absent on records from before superpowers routing). */
+  kind?: CaptureKind
+  /** Count of superpowers writes already turned into plan/spec notes (the plan-writer watermark). */
+  spWriteCount?: number
 }
+
+/** Which note shape a capture directory holds: execution-only, or plan + summary. */
+type CaptureKind = "opencode" | "superpowers"
 
 /** Provider used when `summarize_model` carries no `providerID/` prefix. */
 const DEFAULT_SUMMARIZE_PROVIDER = "openrouter"
@@ -133,6 +146,8 @@ function readCaptureStorage(value: unknown): OpenCodeCaptureStorage | null {
     messageCount: typeof record.messageCount === "number" ? record.messageCount : 0,
     planDir: typeof record.planDir === "string" ? record.planDir : undefined,
     title: typeof record.title === "string" ? record.title : undefined,
+    kind: record.kind === "opencode" || record.kind === "superpowers" ? record.kind : undefined,
+    spWriteCount: typeof record.spWriteCount === "number" ? record.spWriteCount : undefined,
   }
 }
 
@@ -220,17 +235,19 @@ export interface BuildOpencodeStateOptions {
   project: string
   title: string
   reuse?: OpencodeStateReuse
+  /** State `source`; `"superpowers"` re-captures a directory whose plan was already written. Default `"opencode"`. */
+  source?: CaptureKind
 }
 
 /**
- * Resolve the SessionState for an OpenCode capture (`source: "opencode"`, no plan note).
+ * Resolve the SessionState for an OpenCode capture (`source: "opencode"` by default, no plan note).
  *
  * `plan_dir` is `${plan.path}/${date}/${counter}-${slug}` on a fresh capture; when
  * `reuse` is supplied the prior directory/title are used instead (no counter scan, so a
  * re-capture rewrites the same notes in place). No `plan.md` is created for opencode.
  */
 export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promise<SessionState> {
-  const { sessionId, config, project, title, reuse } = opts
+  const { sessionId, config, project, title, reuse, source = "opencode" } = opts
   const dateParts = getDateParts()
   const dateDir = getPlanDatePath(config, dateParts)
   const planDir = reuse
@@ -250,7 +267,7 @@ export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promi
     project,
     harness: "opencode",
     oc_version: harness.version,
-    source: "opencode",
+    source,
   }
 }
 
@@ -280,21 +297,63 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
   const stored = readCaptureStorage(await ctx.storage.get(storageKey))
   if (stored && stored.messageCount === messages.length) return
 
-  const sessionSummary = await summarizeSession(cap.firstPrompt, cap.lastReply)
-  const title = sessionSummary?.title || extractTitle(cap.narrativeText) || "OpenCode session"
-
   const project = getProjectName(ev.directory, config.project_name)
+
+  // The session title (one summarizer call) is only needed when no plan supplies one.
+  let sessionTitle: string | undefined
+  const resolveTitle = async (): Promise<string> => {
+    if (sessionTitle === undefined) {
+      const sessionSummary = await summarizeSession(cap.firstPrompt, cap.lastReply)
+      sessionTitle = sessionSummary?.title || extractTitle(cap.narrativeText) || "OpenCode session"
+    }
+    return sessionTitle
+  }
   const reuse = stored?.planDir
-    ? { planDir: stored.planDir, title: stored.title || title }
+    ? { planDir: stored.planDir, title: stored.title || (await resolveTitle()) }
     : undefined
 
-  const state = await buildOpencodeState({
-    sessionId: ev.sessionID,
-    config,
-    project,
-    title,
-    ...(reuse ? { reuse } : {}),
-  })
+  // Superpowers plan/spec writes. The plan writer runs only when the session holds MORE writes
+  // than it has already turned into notes (`spWriteCount` watermark, mirroring Claude's
+  // `decideRecapture`); otherwise every later run would re-append a plan revision to the
+  // journal callout and re-summarize the plan.
+  const writes = findOpenCodeSuperpowersWrites(
+    messages,
+    config.superpowers_spec_pattern,
+    config.superpowers_plan_pattern,
+  )
+  const storedSpCount = stored?.spWriteCount ?? 0
+  let state: SessionState | null = null
+  let kind: CaptureKind = "opencode"
+  let spWriteCount = storedSpCount
+  if (writes.length > storedSpCount) {
+    // Fresh directory, or morph an earlier opencode capture's directory in place.
+    state = await writeOpenCodeSuperpowersPlan({
+      sessionId: ev.sessionID,
+      writes,
+      config,
+      project,
+      ...(reuse ? { reuse } : {}),
+    })
+    if (state) {
+      kind = "superpowers"
+      spWriteCount = writes.length
+    }
+    // null (content too short / plan note not created): fall through to the opencode path
+    // with the watermark unchanged, so a later run retries the plan writer.
+  }
+  if (state === null) {
+    // No new writes (or the writer declined): a directory that already holds a plan stays
+    // `source: "superpowers"` (summary only, no plan rewrite, no extra callout).
+    kind = stored?.kind === "superpowers" ? "superpowers" : "opencode"
+    state = await buildOpencodeState({
+      sessionId: ev.sessionID,
+      config,
+      project,
+      title: await resolveTitle(),
+      source: kind,
+      ...(reuse ? { reuse } : {}),
+    })
+  }
 
   await writeVaultStateAsync(state, config.vault)
 
@@ -325,18 +384,23 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     // Count the directory in the journal only on its first successful capture: a later
     // re-capture (watermark > 0) rewrites a directory the journal already counted, while a
     // retry after a failed first attempt (pinned dir, watermark still 0) has not been counted.
-    incrementPlans: (stored?.messageCount ?? 0) === 0,
+    // A superpowers directory is counted by the plan writer (`incrementPlans: !reuse`), never here.
+    incrementPlans: kind === "opencode" && (stored?.messageCount ?? 0) === 0,
   })
   if (result === null) {
     // Summary write failed: the shared writer keeps `state.md` as the durable retry
     // marker. Do NOT advance the message-count watermark, so a later idle with the same
     // count retries the summary instead of short-circuiting and losing it — but DO pin
     // the allocated directory/title, so the retry rewrites this directory (and its
-    // state.md) rather than allocating a fresh counter and orphaning this one.
+    // state.md) rather than allocating a fresh counter and orphaning this one. The plan
+    // writer's outputs are already in that directory, so `kind`/`spWriteCount` are kept too:
+    // the retry then rewrites only the summary instead of re-running the plan writer.
     await ctx.storage.set(storageKey, {
       messageCount: stored?.messageCount ?? 0,
       planDir: state.plan_dir,
       title: state.plan_title,
+      kind,
+      spWriteCount,
     })
     return
   }
@@ -345,5 +409,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     messageCount: messages.length,
     planDir: state.plan_dir,
     title: state.plan_title,
+    kind,
+    spWriteCount,
   })
 }

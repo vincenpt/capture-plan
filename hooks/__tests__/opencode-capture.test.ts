@@ -6,7 +6,7 @@
 // callout, and idempotent re-capture (skip on unchanged messages, rewrite in place on new
 // tool calls). No real OpenCode server is required.
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import {
   buildOpencodeState,
   makeOpenCodeSummarizer,
@@ -15,8 +15,10 @@ import {
   type SummarizerModelRef,
 } from "../../opencode/capture.ts"
 import type { OpenCodeMessage } from "../../opencode/ingest.ts"
+import * as superpowersModule from "../../opencode/superpowers.ts"
 import * as configModule from "../lib/config.ts"
 import { setHarnessInfoProvider } from "../lib/harness.ts"
+import * as obsidianModule from "../lib/obsidian.ts"
 import * as spawn from "../lib/spawn.ts"
 import * as summarizerModule from "../lib/summarizer.ts"
 import type { Config } from "../shared.ts"
@@ -476,5 +478,249 @@ describe("onSessionIdle", () => {
 
     expect(createCallsFor(calls, "summary").length).toBe(2)
     expect(plansSets()).toBe(1)
+  })
+})
+
+// 2.5.1-shaped fixtures (copied from opencode-ingest.test.ts): messages are discriminated by
+// `type`, assistant content lives in `content`, and tool parts carry `name`/`state.input`.
+
+/** A 2.5.1 user message. */
+function v2User(text: string): OpenCodeMessage {
+  return { id: `msg_user_${text.length}`, type: "user", time: { created: CREATE }, text }
+}
+
+/** A 2.5.1 assistant message with the given content parts. */
+function v2Assistant(content: unknown[], created = CREATE + 1_000): OpenCodeMessage {
+  return {
+    id: `msg_asst_${created}`,
+    type: "assistant",
+    time: { created, completed: created + 500 },
+    agent: "build",
+    model: { id: "anthropic/claude-opus-4-6", providerID: "openrouter" },
+    content,
+    finish: "stop",
+    tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 50, write: 0 } },
+  }
+}
+
+/** A 2.5.1 tool part as it appears inside an assistant message's `content`. */
+function v2Tool(name: string, input: Record<string, unknown>, id = `call_${name}`): unknown {
+  return {
+    type: "tool",
+    id,
+    name,
+    executed: false,
+    state: { status: "completed", input, content: [{ type: "text", text: "ok" }] },
+    time: { created: CREATE + 1_100, ran: CREATE + 1_110, completed: CREATE + 1_120 },
+  }
+}
+
+const SP_PLAN_PATH = "C:\\repo\\docs\\superpowers\\plans\\2026-12-16-x.md"
+
+/** A 2.5.1 assistant turn that writes the superpowers plan and edits a source file. */
+function planWriteTurn(created = CREATE + 1_000): OpenCodeMessage {
+  return v2Assistant(
+    [
+      { type: "text", text: "Writing the plan." },
+      v2Tool("write", { path: SP_PLAN_PATH, content: "# X Plan\n\nBody long enough." }, "call_w"),
+      v2Tool("edit", { path: "C:\\repo\\src\\a.ts", oldString: "a", newString: "b" }, "call_e"),
+    ],
+    created,
+  )
+}
+
+describe("onSessionIdle — superpowers routing", () => {
+  beforeEach(() => {
+    process.env.CAPTURE_PLAN_MOCK_SUMMARIZE = "1"
+  })
+
+  afterEach(() => {
+    delete process.env.CAPTURE_PLAN_MOCK_SUMMARIZE
+    // A failed assertion must not leak module spies into the next test.
+    mock.restore()
+  })
+
+  /** The `incrementPlans` option of every `updateJournalFrontmatterAsync` call so far. */
+  function incrementFlags(spy: { mock: { calls: unknown[][] } }): boolean[] {
+    return spy.mock.calls.map((args) => {
+      const opts = args[3] as { incrementPlans?: boolean } | undefined
+      return opts?.incrementPlans === true
+    })
+  }
+
+  it("captures a superpowers plan write as plan + summary in one directory", async () => {
+    const messages = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    await onSessionIdle(ctx, { sessionID: "oc-sp-1", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    expect(writerSpy.mock.calls[0][0].reuse).toBeUndefined()
+    writerSpy.mockRestore()
+
+    const planCreates = createCallsFor(calls, "plan")
+    const summaryCreates = createCallsFor(calls, "summary")
+    expect(planCreates.length).toBe(1)
+    expect(summaryCreates.length).toBe(1)
+    expect(dirOf(summaryCreates[0], "summary")).toBe(dirOf(planCreates[0], "plan"))
+    expect(contentOf(summaryCreates[0])).toContain('plan: "[[')
+
+    const stored = storage.get("oc-capture:oc-sp-1") as {
+      kind?: string
+      spWriteCount?: number
+      planDir?: string
+    }
+    expect(stored.kind).toBe("superpowers")
+    expect(stored.spWriteCount).toBe(1)
+    expect(stored.planDir).toBe(dirOf(planCreates[0], "plan"))
+  })
+
+  it("morphs an earlier opencode capture in place when a plan is written later", async () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("do it"),
+      v2Assistant([
+        v2Tool("edit", { path: "C:\\repo\\src\\a.ts", oldString: "a", newString: "b" }),
+      ]),
+    ]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const journalSpy = spyOn(obsidianModule, "updateJournalFrontmatterAsync")
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    const ev = { sessionID: "oc-sp-2", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    const first = storage.get("oc-capture:oc-sp-2") as { kind?: string; planDir?: string }
+    expect(first.kind).toBe("opencode")
+    expect(writerSpy).not.toHaveBeenCalled()
+    const firstDir = first.planDir ?? ""
+    expect(firstDir).not.toBe("")
+
+    messages.push(planWriteTurn(CREATE + 5_000))
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    expect(writerSpy.mock.calls[0][0].reuse?.planDir).toBe(firstDir)
+    // The first (opencode) capture counted the directory; neither later write counts it again.
+    expect(incrementFlags(journalSpy)).toEqual([true, false, false])
+    expect(calls.filter((c) => c.includes("folders")).length).toBe(1)
+    const second = storage.get("oc-capture:oc-sp-2") as { kind?: string; planDir?: string }
+    expect(second.kind).toBe("superpowers")
+    expect(second.planDir).toBe(firstDir)
+    writerSpy.mockRestore()
+    journalSpy.mockRestore()
+  })
+
+  it("does not rewrite the plan or re-append its callout on later runs", async () => {
+    const messages = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+    const journalSpy = spyOn(obsidianModule, "updateJournalFrontmatterAsync")
+
+    const ev = { sessionID: "oc-sp-3", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    const firstDir = (storage.get("oc-capture:oc-sp-3") as { planDir?: string }).planDir
+
+    messages.push(
+      v2Assistant(
+        [v2Tool("edit", { path: "C:\\repo\\src\\b.ts", oldString: "a", newString: "b" }, "c2")],
+        CREATE + 5_000,
+      ),
+    )
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    expect(createCallsFor(calls, "plan").length).toBe(1)
+    const summaries = createCallsFor(calls, "summary")
+    expect(summaries.length).toBe(2)
+    expect(dirOf(summaries[1], "summary")).toBe(firstDir ?? "")
+    // Re-run keeps the plan link in the summary and does not count the directory again:
+    // [plan writer (counts), first execution write, re-run execution write].
+    expect(contentOf(summaries[1])).toContain('plan: "[[')
+    expect(incrementFlags(journalSpy)).toEqual([true, false, false])
+    const stored = storage.get("oc-capture:oc-sp-3") as {
+      kind?: string
+      spWriteCount?: number
+      messageCount: number
+    }
+    expect(stored.kind).toBe("superpowers")
+    expect(stored.spWriteCount).toBe(1)
+    expect(stored.messageCount).toBe(messages.length)
+    writerSpy.mockRestore()
+    journalSpy.mockRestore()
+  })
+
+  it("treats edit-only changes to a plan file as an ordinary capture", async () => {
+    const messages = [
+      v2User("execute the plan"),
+      v2Assistant([v2Tool("edit", { path: SP_PLAN_PATH, oldString: "- [ ]", newString: "- [x]" })]),
+    ]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    await onSessionIdle(ctx, { sessionID: "oc-sp-4", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).not.toHaveBeenCalled()
+    writerSpy.mockRestore()
+    expect(createCallsFor(calls, "plan").length).toBe(0)
+    expect((storage.get("oc-capture:oc-sp-4") as { kind?: string }).kind).toBe("opencode")
+  })
+
+  it("keeps kind and spWriteCount through a failed summary and retries without rewriting the plan", async () => {
+    const messages = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    let failSummary = true
+    const { restore, calls } = installRecorder(
+      (cmd) =>
+        failSummary &&
+        cmd.includes("create") &&
+        cmd.some((a) => a.startsWith("path=") && a.endsWith("/summary")),
+    )
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+    const journalSpy = spyOn(obsidianModule, "updateJournalFrontmatterAsync")
+
+    const ev = { sessionID: "oc-sp-5", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    const pinned = storage.get("oc-capture:oc-sp-5") as {
+      messageCount: number
+      kind?: string
+      spWriteCount?: number
+      planDir?: string
+    }
+    expect(pinned.messageCount).toBe(0)
+    expect(pinned.kind).toBe("superpowers")
+    expect(pinned.spWriteCount).toBe(1)
+
+    failSummary = false
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    // The plan was already written and counted: the retry only rewrites the summary.
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    expect(createCallsFor(calls, "plan").length).toBe(1)
+    expect(createCallsFor(calls, "summary").length).toBe(2)
+    expect(incrementFlags(journalSpy)).toEqual([true, false])
+    expect((storage.get("oc-capture:oc-sp-5") as { messageCount: number }).messageCount).toBe(
+      messages.length,
+    )
+    writerSpy.mockRestore()
+    journalSpy.mockRestore()
   })
 })
