@@ -120,6 +120,21 @@ describe("buildSessionPrintReport", () => {
     expect(report.session.model).toBe("claude-opus-4-6")
   })
 
+  it("falls back to the session's model when no message carries one", async () => {
+    const { model: _dropped, ...noModel } = v2Assistant([
+      { type: "text", text: "Writing." },
+      v2Tool("write", { path: "C:\\repo\\a.ts", content: "x" }),
+    ]) as OpenCodeMessage & { model?: unknown }
+    const report = await buildSessionPrintReport(
+      stubCtx([v2User("write a file"), noModel]),
+      "ses_abc123456789",
+      "C:\\repo",
+    )
+
+    expect(report.transcript).not.toBeNull()
+    expect(report.session.model).toBe("claude-opus-4-6")
+  })
+
   it("returns an error report when the session cannot be read", async () => {
     const ctx = stubCtx([])
     ctx.session.context = async () => {

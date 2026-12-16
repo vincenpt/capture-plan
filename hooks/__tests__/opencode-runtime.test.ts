@@ -139,4 +139,63 @@ describe("registerRuntime", () => {
     expect(readFileSync(file, "utf8")).toContain("enabled = true")
     expect(JSON.parse(result.content).path).toBe(file)
   })
+
+  it("capture_session_toggle rejects a non-boolean enabled without writing", async () => {
+    mkdirSync(join(projectDir, ".opencode"), { recursive: true })
+    await expect(
+      tool("capture_session_toggle").execute(
+        { scope: "project", enabled: "true" },
+        { sessionID: "ses_x" },
+      ),
+    ).rejects.toThrow("enabled must be a boolean")
+    expect(existsSync(join(projectDir, ".opencode", "capture-plan.toml"))).toBe(false)
+  })
+})
+
+describe("registerRuntime registrations", () => {
+  it("returns a handle that disposes the tool and skill registrations", async () => {
+    const disposed: string[] = []
+    const ctx = {
+      app: { version: "9.9.9" },
+      location: { directory: "/plugin-dir" },
+      session: { get: async () => ({}), context: async () => [] },
+      tool: {
+        transform: async (cb: (editor: { add(t: unknown): void }) => void) => {
+          cb({ add: () => {} })
+          return { dispose: async () => void disposed.push("tool") }
+        },
+      },
+      skill: {
+        transform: async (cb: (editor: { add(s: unknown): void }) => void) => {
+          cb({ add: () => {} })
+          return { dispose: async () => void disposed.push("skill") }
+        },
+      },
+    } as unknown as RuntimeContext
+
+    const handle = await registerRuntime(ctx)
+    expect(disposed).toEqual([])
+    await handle.dispose()
+    expect(disposed.sort()).toEqual(["skill", "tool"])
+  })
+
+  it("disposes the tool registration when the skill registration fails", async () => {
+    const disposed: string[] = []
+    const ctx = {
+      app: { version: "9.9.9" },
+      location: { directory: "/plugin-dir" },
+      session: { get: async () => ({}), context: async () => [] },
+      tool: {
+        transform: async () => ({ dispose: async () => void disposed.push("tool") }),
+      },
+      skill: {
+        transform: async () => {
+          throw new Error("skill registry down")
+        },
+      },
+    } as unknown as RuntimeContext
+
+    await expect(registerRuntime(ctx)).rejects.toThrow("skill registry down")
+    expect(disposed).toEqual(["tool"])
+  })
 })

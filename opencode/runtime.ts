@@ -90,6 +90,13 @@ function readScope(input: Record<string, unknown>): "project" | "user" {
   throw new Error('scope must be "project" or "user"')
 }
 
+/** Read and validate the toggle value from a tool input: a real boolean, never coerced (a
+ *  string `"true"` would otherwise silently write `false`). */
+function readEnabled(input: Record<string, unknown>): boolean {
+  if (typeof input.enabled === "boolean") return input.enabled
+  throw new Error("enabled must be a boolean")
+}
+
 /** Build the three tool definitions bound to the plugin context. */
 function buildTools(ctx: RuntimeContext): ToolDefinition[] {
   return [
@@ -129,7 +136,7 @@ function buildTools(ctx: RuntimeContext): ToolDefinition[] {
         const directory = await sessionDirectory(ctx, toolCtx.sessionID)
         const result = await setSessionEnabled({
           scope: readScope(input),
-          enabled: input.enabled === true,
+          enabled: readEnabled(input),
           directory,
           projectDir: ".opencode",
         })
@@ -147,18 +154,50 @@ function buildSkills(): SkillDefinition[] {
   })
 }
 
+/** Handle for the runtime registrations: `dispose` removes the tools and skills again. */
+export interface RuntimeRegistration {
+  dispose(): Promise<void>
+}
+
+/** The `dispose` of a transform's `Registration`, or null when the result carries none. */
+function disposerOf(registration: unknown): (() => Promise<void>) | null {
+  if (typeof registration !== "object" || registration === null) return null
+  const dispose = (registration as { dispose?: unknown }).dispose
+  return typeof dispose === "function" ? () => Promise.resolve(dispose.call(registration)) : null
+}
+
+/** Dispose every registration, settling all of them even if one fails. */
+async function disposeAll(disposers: readonly (() => Promise<void>)[]): Promise<void> {
+  const results = await Promise.allSettled(disposers.map((dispose) => dispose()))
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected")
+  if (failed) throw failed.reason
+}
+
 /**
  * Register the capture-plan runtime tools and skills with OpenCode.
  *
- * Rejects if registration fails; the caller decides whether that is fatal.
+ * Returns a handle whose `dispose` removes them (the plugin's cleanup calls it, so a reload
+ * does not leave stale or duplicate tools). Rejects if registration fails, after disposing
+ * whatever was already registered; the caller decides whether that is fatal.
  */
-export async function registerRuntime(ctx: RuntimeContext): Promise<void> {
+export async function registerRuntime(ctx: RuntimeContext): Promise<RuntimeRegistration> {
   const tools = buildTools(ctx)
   const skills = buildSkills()
-  await ctx.tool.transform((editor) => {
-    for (const tool of tools) editor.add(tool)
-  })
-  await ctx.skill.transform((editor) => {
-    for (const skill of skills) editor.add(skill)
-  })
+  const disposers: (() => Promise<void>)[] = []
+  try {
+    const toolRegistration = await ctx.tool.transform((editor) => {
+      for (const tool of tools) editor.add(tool)
+    })
+    const disposeTools = disposerOf(toolRegistration)
+    if (disposeTools) disposers.push(disposeTools)
+    const skillRegistration = await ctx.skill.transform((editor) => {
+      for (const skill of skills) editor.add(skill)
+    })
+    const disposeSkills = disposerOf(skillRegistration)
+    if (disposeSkills) disposers.push(disposeSkills)
+  } catch (err) {
+    await disposeAll(disposers).catch(() => {})
+    throw err
+  }
+  return { dispose: () => disposeAll(disposers) }
 }

@@ -27,7 +27,7 @@ import {
   onSessionIdle,
   SESSION_DOC_PREFIX,
 } from "./capture.ts"
-import { type RuntimeContext, registerRuntime } from "./runtime.ts"
+import { type RuntimeContext, type RuntimeRegistration, registerRuntime } from "./runtime.ts"
 import { resolveSessionTarget } from "./session-target.ts"
 
 /** Debug-log path for base-management failures (written to the OS temp dir). */
@@ -246,7 +246,8 @@ function subscribe(ctx: PluginContext, config: Config): () => void {
  * The OpenCode capture-plan server plugin.
  *
  * `setup` wires the shared core for this harness and returns a cleanup that aborts the
- * event subscription when the plugin unloads.
+ * event subscription and disposes the runtime tool/skill registrations when the plugin
+ * unloads (so a reload does not leave stale or duplicate tools). The cleanup is idempotent.
  */
 export default Plugin.define({
   id: "capture-plan",
@@ -258,12 +259,24 @@ export default Plugin.define({
     // must not stall OpenCode's server start on the vault.
     void syncBasesOnce(config)
     // Runtime tools and skills are additive: a registration failure must not stop capture.
+    let runtime: RuntimeRegistration | null = null
     try {
-      await registerRuntime(ctx)
+      runtime = await registerRuntime(ctx)
     } catch (err) {
       console.error("[capture-plan] runtime registration failed:", err)
     }
 
-    return subscribe(ctx, config)
+    const unsubscribe = subscribe(ctx, config)
+    let cleanedUp = false
+    return async () => {
+      if (cleanedUp) return
+      cleanedUp = true
+      unsubscribe()
+      try {
+        await runtime?.dispose()
+      } catch (err) {
+        console.error("[capture-plan] runtime disposal failed:", err)
+      }
+    }
   },
 })

@@ -89,7 +89,7 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 
 interface PluginDefinition {
   id: string
-  setup: (ctx: unknown) => Promise<() => void>
+  setup: (ctx: unknown) => Promise<() => void | Promise<void>>
 }
 
 const contextCalls: string[] = []
@@ -143,6 +143,8 @@ function envelope(
 /** Tools and skills the stub's `tool.transform` / `skill.transform` editors received. */
 const addedTools: unknown[] = []
 const addedSkills: unknown[] = []
+/** Registrations disposed so far (`"tool"` / `"skill"`), via the plugin's cleanup. */
+const disposedRegistrations: string[] = []
 
 /** Every `ctx.storage.set` the plugin made, in order. */
 const storageSets: [string, unknown][] = []
@@ -152,11 +154,13 @@ const ctx = {
   tool: {
     transform: async (cb: (editor: { add(t: unknown): void }) => void) => {
       cb({ add: (t) => addedTools.push(t) })
+      return { dispose: async () => void disposedRegistrations.push("tool") }
     },
   },
   skill: {
     transform: async (cb: (editor: { add(s: unknown): void }) => void) => {
       cb({ add: (s) => addedSkills.push(s) })
+      return { dispose: async () => void disposedRegistrations.push("skill") }
     },
   },
   location: { directory: "/proj/setup-dir" },
@@ -214,7 +218,7 @@ afterAll(() => {
 describe("opencode plugin entrypoint", () => {
   // One plugin instance for the whole suite: the Bases gate is per-process module state,
   // so these steps run in order against the same setup.
-  let cleanup: (() => void) | undefined
+  let cleanup: (() => void | Promise<void>) | undefined
   const firstSync = deferred<basesModule.SyncBasesResult>()
   const syncResults: Promise<basesModule.SyncBasesResult>[] = [
     firstSync.promise,
@@ -466,8 +470,13 @@ describe("opencode plugin entrypoint", () => {
     })
   })
 
-  it("cleanup aborts the event subscription", () => {
-    cleanup?.()
+  it("cleanup aborts the event subscription and disposes the runtime registrations", async () => {
+    expect(disposedRegistrations).toEqual([])
+    await cleanup?.()
     expect(queue.lastOptions()?.signal?.aborted).toBe(true)
+    expect([...disposedRegistrations].sort()).toEqual(["skill", "tool"])
+    // A second cleanup (e.g. the suite's afterAll) does not dispose again.
+    await cleanup?.()
+    expect(disposedRegistrations).toHaveLength(2)
   })
 })
