@@ -316,4 +316,26 @@ describe("writeExecutionCapture", () => {
     // A blocking spawnSync would stall OpenCode's long-lived server event loop.
     expect(syncCalls).toEqual([])
   })
+
+  it("uses the async CLI for an OpenCode superpowers capture and links the plan", async () => {
+    const { restore, calls, syncCalls } = installRecorder()
+    const result = await writeExecutionCapture(
+      makeInput({
+        state: makeState({
+          source: "superpowers",
+          harness: "opencode",
+          cc_version: undefined,
+          oc_version: "2.5.1",
+        }),
+        vaultPath: "/nonexistent-vault-root",
+      }),
+    )
+    restore()
+
+    expect(result).not.toBeNull()
+    expect(syncCalls).toEqual([])
+    const summaryContent = contentOf(createCallsFor(calls, "/summary")[0])
+    expect(summaryContent).toContain("harness: opencode")
+    expect(summaryContent).toContain(`plan: "[[${PLAN_DIR}/plan|`)
+  })
 })

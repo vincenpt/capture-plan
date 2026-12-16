@@ -219,7 +219,7 @@ ${fileList}
 `
 
   const createResult =
-    state.source === "opencode"
+    state.harness === "opencode"
       ? await createVaultNoteAsync(summaryPath, noteContent, config.vault)
       : createVaultNote(summaryPath, noteContent, config.vault)
   if (!createResult.success) {
@@ -260,7 +260,7 @@ skill: ${inv.skill}
 ${contextText || "_No context captured_"}
 `
       const skillResult =
-        state.source === "opencode"
+        state.harness === "opencode"
           ? await createVaultNoteAsync(skillNotePath, skillNoteContent, config.vault)
           : createVaultNote(skillNotePath, skillNoteContent, config.vault)
       if (!skillResult.success) {
@@ -294,7 +294,7 @@ ${contextText || "_No context captured_"}
   if (toolsNoteContent) {
     const toolsNotePath = `${state.plan_dir}/tools-stats`
     const toolsResult =
-      state.source === "opencode"
+      state.harness === "opencode"
         ? await createVaultNoteAsync(toolsNotePath, toolsNoteContent, config.vault)
         : createVaultNote(toolsNotePath, toolsNoteContent, config.vault)
     if (!toolsResult.success) {
@@ -330,7 +330,7 @@ ${contextText || "_No context captured_"}
     // Create agent prompt files
     for (const agentFile of toolsLogResult.agentFiles) {
       const result =
-        state.source === "opencode"
+        state.harness === "opencode"
           ? await createVaultNoteAsync(agentFile.path, agentFile.content, config.vault)
           : createVaultNote(agentFile.path, agentFile.content, config.vault)
       if (!result.success) {
@@ -346,7 +346,7 @@ ${contextText || "_No context captured_"}
     // Create tools-log.md
     const toolsLogPath = `${state.plan_dir}/tools-log`
     const logResult =
-      state.source === "opencode"
+      state.harness === "opencode"
         ? await createVaultNoteAsync(toolsLogPath, toolsLogResult.markdown, config.vault)
         : createVaultNote(toolsLogPath, toolsLogResult.markdown, config.vault)
     if (!logResult.success) {
@@ -372,7 +372,7 @@ ${contextText || "_No context captured_"}
   )
   const journalToModify = state.journal_path || journalPath
   const appendCallout =
-    state.source === "opencode" ? appendOrCreateCalloutAsync : appendOrCreateCallout
+    state.harness === "opencode" ? appendOrCreateCalloutAsync : appendOrCreateCallout
   await appendCallout(
     state.plan_title,
     doneRevision,
@@ -385,7 +385,7 @@ ${contextText || "_No context captured_"}
     isSessionJournalEnabled(config) ? formatSessionMarker(shortSessionId(sessionId)) : undefined,
   )
 
-  if (state.source === "opencode") {
+  if (state.harness === "opencode") {
     await updateJournalFrontmatterAsync(
       journalPath,
       { date: state.date_key, day: getDayName(), project, tags: newTags },
@@ -419,7 +419,7 @@ ${contextText || "_No context captured_"}
   // Create/update session document with all back-links and flush buffered events
   const planNoteName = state.source === "skill" ? "activity" : "plan"
   const pendingEvents = readAndClearEvents(sessionId)
-  const upsert = state.source === "opencode" ? upsertSessionDocAsync : upsertSessionDoc
+  const upsert = state.harness === "opencode" ? upsertSessionDocAsync : upsertSessionDoc
   await upsert({
     sessionId,
     session: config.session,
@@ -454,7 +454,7 @@ ${contextText || "_No context captured_"}
 
   // Consume the state.md marker only on full success (summary written). The harness-specific
   // re-capture watermark bookkeeping happens in the caller after this returns.
-  if (state.source === "opencode") {
+  if (state.harness === "opencode") {
     await deleteVaultStateAsync(state.plan_dir, config.vault)
   } else {
     deleteVaultState(state.plan_dir, config.vault)
