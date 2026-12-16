@@ -32,7 +32,7 @@ export interface OptionSpec {
 
 /**
  * Single source of truth for the config option matrix.
- * Mirrors KEYS in print-config.ts; the enumeration test fails loudly if KEYS drifts.
+ * Mirrors KEYS in lib/config-report.ts; the enumeration test fails loudly if KEYS drifts.
  */
 export const EXPECTED_OPTIONS: OptionSpec[] = [
   {
