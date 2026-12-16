@@ -7,6 +7,7 @@
 // tool calls). No real OpenCode server is required.
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   buildOpencodeState,
   makeOpenCodeSummarizer,
@@ -19,6 +20,7 @@ import * as superpowersModule from "../../opencode/superpowers.ts"
 import * as configModule from "../lib/config.ts"
 import { setHarnessInfoProvider } from "../lib/harness.ts"
 import * as obsidianModule from "../lib/obsidian.ts"
+import * as obsidianAsyncModule from "../lib/obsidian-async.ts"
 import * as sessionDocModule from "../lib/session-doc.ts"
 import * as spawn from "../lib/spawn.ts"
 import * as summarizerModule from "../lib/summarizer.ts"
@@ -517,13 +519,22 @@ function v2Tool(name: string, input: Record<string, unknown>, id = `call_${name}
 }
 
 const SP_PLAN_PATH = "C:\\repo\\docs\\superpowers\\plans\\2026-12-16-x.md"
+const SP_PLAN_CONTENT = "# X Plan\n\nBody long enough."
+const SP_SPEC_PATH = "C:\\repo\\docs\\superpowers\\specs\\2026-12-16-x-design.md"
+const SP_SPEC_CONTENT = "# X Design\n\nSpec body long enough."
+
+/** The write key the orchestrator stores for a superpowers write (`/`-path NUL sha256(content)). */
+function writeKey(filePath: string, content: string): string {
+  const digest = createHash("sha256").update(content).digest("hex")
+  return `${filePath.replace(/\\/g, "/")}\u0000${digest}`
+}
 
 /** A 2.5.1 assistant turn that writes the superpowers plan and edits a source file. */
 function planWriteTurn(created = CREATE + 1_000): OpenCodeMessage {
   return v2Assistant(
     [
       { type: "text", text: "Writing the plan." },
-      v2Tool("write", { path: SP_PLAN_PATH, content: "# X Plan\n\nBody long enough." }, "call_w"),
+      v2Tool("write", { path: SP_PLAN_PATH, content: SP_PLAN_CONTENT }, "call_w"),
       v2Tool("edit", { path: "C:\\repo\\src\\a.ts", oldString: "a", newString: "b" }, "call_e"),
     ],
     created,
@@ -573,11 +584,13 @@ describe("onSessionIdle — superpowers routing", () => {
 
     const stored = storage.get("oc-capture:oc-sp-1") as {
       kind?: string
+      spWriteKeys?: string[]
       spWriteCount?: number
       planDir?: string
     }
     expect(stored.kind).toBe("superpowers")
-    expect(stored.spWriteCount).toBe(1)
+    expect(stored.spWriteKeys).toEqual([writeKey(SP_PLAN_PATH, SP_PLAN_CONTENT)])
+    expect(stored.spWriteCount).toBeUndefined()
     expect(stored.planDir).toBe(dirOf(planCreates[0], "plan"))
   })
 
@@ -652,11 +665,11 @@ describe("onSessionIdle — superpowers routing", () => {
     expect(incrementFlags(journalSpy)).toEqual([true, false, false])
     const stored = storage.get("oc-capture:oc-sp-3") as {
       kind?: string
-      spWriteCount?: number
+      spWriteKeys?: string[]
       messageCount: number
     }
     expect(stored.kind).toBe("superpowers")
-    expect(stored.spWriteCount).toBe(1)
+    expect(stored.spWriteKeys).toEqual([writeKey(SP_PLAN_PATH, SP_PLAN_CONTENT)])
     expect(stored.messageCount).toBe(messages.length)
     writerSpy.mockRestore()
     journalSpy.mockRestore()
@@ -718,7 +731,7 @@ describe("onSessionIdle — superpowers routing", () => {
     expect((storage.get("oc-capture:oc-sp-6") as { kind?: string }).kind).toBe("superpowers")
   })
 
-  it("keeps kind and spWriteCount through a failed summary and retries without rewriting the plan", async () => {
+  it("keeps kind and write keys through a failed summary and retries without rewriting the plan", async () => {
     const messages = [v2User("plan it"), planWriteTurn()]
     const { ctx, storage } = makePluginStub(() => messages)
     let failSummary = true
@@ -737,12 +750,12 @@ describe("onSessionIdle — superpowers routing", () => {
     const pinned = storage.get("oc-capture:oc-sp-5") as {
       messageCount: number
       kind?: string
-      spWriteCount?: number
+      spWriteKeys?: string[]
       planDir?: string
     }
     expect(pinned.messageCount).toBe(0)
     expect(pinned.kind).toBe("superpowers")
-    expect(pinned.spWriteCount).toBe(1)
+    expect(pinned.spWriteKeys).toEqual([writeKey(SP_PLAN_PATH, SP_PLAN_CONTENT)])
 
     failSummary = false
     await onSessionIdle(ctx, ev)
@@ -759,6 +772,119 @@ describe("onSessionIdle — superpowers routing", () => {
     )
     writerSpy.mockRestore()
     journalSpy.mockRestore()
+  })
+
+  /** Plan revisions appended to the journal so far (revision links labelled `plan`, as
+   *  opposed to the execution writer's `done` revisions). */
+  function superpowersRevisions(spy: { mock: { calls: unknown[][] } }): number {
+    return spy.mock.calls.filter((args) => String(args[1]).includes("|plan]]")).length
+  }
+
+  it("re-runs the plan writer in place when a plan follows an earlier spec write", async () => {
+    const messages: OpenCodeMessage[] = [
+      v2User("design it"),
+      v2Assistant([v2Tool("write", { path: SP_SPEC_PATH, content: SP_SPEC_CONTENT }, "call_s")]),
+    ]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore, calls } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+    const journalSpy = spyOn(obsidianModule, "updateJournalFrontmatterAsync")
+    const calloutSpy = spyOn(obsidianAsyncModule, "appendOrCreateCalloutAsync")
+
+    const ev = { sessionID: "oc-sp-7", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    const first = storage.get("oc-capture:oc-sp-7") as { planDir?: string; spWriteKeys?: string[] }
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    expect(writerSpy.mock.calls[0][0].reuse).toBeUndefined()
+    expect(first.spWriteKeys).toEqual([writeKey(SP_SPEC_PATH, SP_SPEC_CONTENT)])
+    expect(superpowersRevisions(calloutSpy)).toBe(1)
+
+    messages.push(planWriteTurn(CREATE + 5_000))
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(2)
+    expect(writerSpy.mock.calls[1][0].reuse?.planDir).toBe(first.planDir ?? "")
+    // [writer 1 (counts the new dir), exec 1, writer 2 (reuse: no count), exec 2].
+    expect(incrementFlags(journalSpy)).toEqual([true, false, false, false])
+    expect(superpowersRevisions(calloutSpy)).toBe(2)
+    expect(calls.filter((c) => c.includes("folders")).length).toBe(1)
+    const second = storage.get("oc-capture:oc-sp-7") as { planDir?: string; spWriteKeys?: string[] }
+    expect(second.planDir).toBe(first.planDir ?? "")
+    expect([...(second.spWriteKeys ?? [])].sort()).toEqual(
+      [writeKey(SP_SPEC_PATH, SP_SPEC_CONTENT), writeKey(SP_PLAN_PATH, SP_PLAN_CONTENT)].sort(),
+    )
+    writerSpy.mockRestore()
+    journalSpy.mockRestore()
+    calloutSpy.mockRestore()
+  })
+
+  it("does not re-run the plan writer when compaction drops an earlier write and nothing new is written", async () => {
+    let messages: OpenCodeMessage[] = [v2User("plan it"), planWriteTurn()]
+    const { ctx, storage } = makePluginStub(() => messages)
+    const { restore } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    const ev = { sessionID: "oc-sp-8", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+
+    // Compaction-scoped context: the plan write is gone, a new edit-only turn arrives.
+    messages = [
+      v2User("continue"),
+      v2Assistant(
+        [v2Tool("edit", { path: "C:\\repo\\src\\c.ts", oldString: "a", newString: "b" }, "c3")],
+        CREATE + 9_000,
+      ),
+      v2Assistant([{ type: "text", text: "Done." }], CREATE + 9_500),
+    ]
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+    const stored = storage.get("oc-capture:oc-sp-8") as {
+      kind?: string
+      spWriteKeys?: string[]
+      messageCount: number
+    }
+    expect(stored.kind).toBe("superpowers")
+    expect(stored.messageCount).toBe(messages.length)
+    // The dropped write's key is kept: a later context that shows it again is not "new".
+    expect(stored.spWriteKeys).toEqual([writeKey(SP_PLAN_PATH, SP_PLAN_CONTENT)])
+    writerSpy.mockRestore()
+  })
+
+  it("captures a plan written after compaction even when the write count does not grow", async () => {
+    let messages: OpenCodeMessage[] = [v2User("design it"), planWriteTurn()]
+    const { ctx } = makePluginStub(() => messages)
+    const { restore } = installRecorder()
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(config)
+    const writerSpy = spyOn(superpowersModule, "writeOpenCodeSuperpowersPlan")
+
+    const ev = { sessionID: "oc-sp-9", directory: "/proj/capture-plan" }
+    await onSessionIdle(ctx, ev)
+    expect(writerSpy).toHaveBeenCalledTimes(1)
+
+    // After compaction only one (different) superpowers write is visible: same count, new key.
+    messages = [
+      v2User("revise the plan"),
+      v2Assistant(
+        [v2Tool("write", { path: SP_PLAN_PATH, content: "# X Plan\n\nRevised body." }, "call_w2")],
+        CREATE + 9_000,
+      ),
+      v2Assistant([{ type: "text", text: "Revised." }], CREATE + 9_500),
+    ]
+    await onSessionIdle(ctx, ev)
+    restore()
+    loadSpy.mockRestore()
+
+    expect(writerSpy).toHaveBeenCalledTimes(2)
+    expect(writerSpy.mock.calls[1][0].reuse).toBeDefined()
+    writerSpy.mockRestore()
   })
 })
 

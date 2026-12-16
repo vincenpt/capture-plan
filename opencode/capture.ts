@@ -7,6 +7,7 @@
 // outputs. Idempotency lives in `ctx.storage` (a durable JSON store): the consumed
 // message count is persisted so a later idle with no new messages writes nothing.
 
+import { createHash } from "node:crypto"
 import { loadConfig } from "../hooks/lib/config.ts"
 import { getDateParts } from "../hooks/lib/dates.ts"
 import { writeExecutionCapture } from "../hooks/lib/execution-capture.ts"
@@ -34,6 +35,7 @@ import {
   toSlug,
 } from "../hooks/lib/text.ts"
 import type { Config, SessionState } from "../hooks/lib/types.ts"
+import type { SuperpowersWrite } from "../hooks/transcript.ts"
 import {
   collectOpenCodeCapture,
   findOpenCodeSuperpowersWrites,
@@ -101,8 +103,10 @@ interface OpenCodeCaptureStorage {
   title?: string
   /** Kind of the last capture into `planDir` (absent on records from before superpowers routing). */
   kind?: CaptureKind
-  /** Count of superpowers writes already turned into plan/spec notes (the plan-writer watermark). */
-  spWriteCount?: number
+  /** Identity keys of the superpowers writes already turned into plan/spec notes (the
+   *  plan-writer watermark): see {@link superpowersWriteKey}. Identity, not a count, because
+   *  a compaction-scoped `session.context()` can drop earlier writes from view. */
+  spWriteKeys?: string[]
 }
 
 /** Which note shape a capture directory holds: execution-only, or plan + summary. */
@@ -151,8 +155,17 @@ function readCaptureStorage(value: unknown): OpenCodeCaptureStorage | null {
     planDir: typeof record.planDir === "string" ? record.planDir : undefined,
     title: typeof record.title === "string" ? record.title : undefined,
     kind: record.kind === "opencode" || record.kind === "superpowers" ? record.kind : undefined,
-    spWriteCount: typeof record.spWriteCount === "number" ? record.spWriteCount : undefined,
+    spWriteKeys: Array.isArray(record.spWriteKeys)
+      ? record.spWriteKeys.filter((key): key is string => typeof key === "string")
+      : undefined,
   }
+}
+
+/** Identity of one superpowers write: its `/`-normalized path, a NUL, and the sha256 hex of
+ *  its content. Rewriting the same file with new content yields a new key. */
+function superpowersWriteKey(write: SuperpowersWrite): string {
+  const digest = createHash("sha256").update(write.content).digest("hex")
+  return `${write.filePath.replace(/\\/g, "/")}\u0000${digest}`
 }
 
 /** Coerce an epoch value (ms/seconds) or ISO string to epoch milliseconds, else null. */
@@ -341,20 +354,22 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     ? { planDir: stored.planDir, title: stored.title || (await resolveTitle()) }
     : undefined
 
-  // Superpowers plan/spec writes. The plan writer runs only when the session holds MORE writes
-  // than it has already turned into notes (`spWriteCount` watermark, mirroring Claude's
-  // `decideRecapture`); otherwise every later run would re-append a plan revision to the
-  // journal callout and re-summarize the plan.
+  // Superpowers plan/spec writes. The plan writer runs only when the session holds a write it
+  // has not already turned into notes (write-key watermark, the identity analogue of Claude's
+  // `decideRecapture` count); otherwise every later run would re-append a plan revision to the
+  // journal callout and re-summarize the plan. Keys, not a count: a compaction-scoped context
+  // can drop earlier writes, so a shrinking count must not hide a newly written plan.
   const writes = findOpenCodeSuperpowersWrites(
     messages,
     config.superpowers_spec_pattern,
     config.superpowers_plan_pattern,
   )
-  const storedSpCount = stored?.spWriteCount ?? 0
+  const storedKeys = new Set(stored?.spWriteKeys ?? [])
+  const currentKeys = writes.map(superpowersWriteKey)
   let state: SessionState | null = null
   let kind: CaptureKind = "opencode"
-  let spWriteCount = storedSpCount
-  if (writes.length > storedSpCount) {
+  let spWriteKeys = [...storedKeys]
+  if (currentKeys.some((key) => !storedKeys.has(key))) {
     // Fresh directory, or morph an earlier opencode capture's directory in place.
     state = await writeOpenCodeSuperpowersPlan({
       sessionId: ev.sessionID,
@@ -366,7 +381,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     })
     if (state) {
       kind = "superpowers"
-      spWriteCount = writes.length
+      spWriteKeys = [...new Set([...storedKeys, ...currentKeys])]
     }
     // null (content too short / plan note not created): fall through to the opencode path
     // with the watermark unchanged, so a later run retries the plan writer.
@@ -430,14 +445,14 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     // count retries the summary instead of short-circuiting and losing it — but DO pin
     // the allocated directory/title, so the retry rewrites this directory (and its
     // state.md) rather than allocating a fresh counter and orphaning this one. The plan
-    // writer's outputs are already in that directory, so `kind`/`spWriteCount` are kept too:
+    // writer's outputs are already in that directory, so `kind`/`spWriteKeys` are kept too:
     // the retry then rewrites only the summary instead of re-running the plan writer.
     await ctx.storage.set(storageKey, {
       messageCount: stored?.messageCount ?? 0,
       planDir: state.plan_dir,
       title: state.plan_title,
       kind,
-      spWriteCount,
+      spWriteKeys,
     })
     return
   }
@@ -447,6 +462,6 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
     planDir: state.plan_dir,
     title: state.plan_title,
     kind,
-    spWriteCount,
+    spWriteKeys,
   })
 }

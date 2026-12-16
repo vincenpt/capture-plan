@@ -1,7 +1,7 @@
 # OpenCode Runtime Skills + Capture Completion — Design
 
 Date: 2026-12-15
-Status: draft — builder check resolved; design review (2026-12-16) folded in; pending approval
+Status: implemented 2026-12-16; live verification pending
 
 ## Intent & why
 
@@ -382,7 +382,14 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
   than allocating a new directory; otherwise allocate fresh. Extend the idempotency record
   to carry the capture kind (`opencode` | `superpowers`) plus the retained `planDir`/`title`.
 - Re-runs without new superpowers writes reuse the state as `source: superpowers` without
-  rewriting the plan (`spWriteCount` watermark), mirroring Claude's `decideRecapture`.
+  rewriting the plan (write-key watermark), mirroring Claude's `decideRecapture`. The
+  `oc-capture:<sessionID>` record stores `spWriteKeys`: one key per write already turned into
+  notes, `<path with \ → />` + NUL + sha256 hex of the write's content. The plan writer runs
+  when any current write's key is not in the stored set, and on success the record keeps the
+  union of stored and current keys. Identity keys rather than a count, because a
+  compaction-scoped `session.context()` can drop earlier writes from view: a count would then
+  shrink and hide a plan written after compaction, and a dropped write must not look new when
+  it reappears.
 - **Plan-counter rule (review M2).** The journal `plans` counter is incremented exactly once
   per directory. Claude does this in the superpowers builder (`incrementPlans: !reuse`) and
   never in the execution writer. The OpenCode `onSessionIdle` currently passes
@@ -392,6 +399,9 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
     passes `incrementPlans: false`;
   - fresh `source: "opencode"` capture → the execution writer increments (unchanged);
   - any reused directory (re-capture, retry, or morph-in-place #5) → neither increments.
+    This includes a superpowers re-run triggered by new write keys (e.g. a plan written after
+    an earlier spec): the writer runs again with `reuse`, appends one more plan revision to
+    the journal callout, and does not count the directory again.
 - **Summary stats caveat (review L7).** With `planStats` deferred, the superpowers
   `summary.md` execution stats cover the *whole* session, brainstorming and planning
   included — unlike Claude, which splits at the boundary index. Accepted for this pass; the
@@ -488,7 +498,8 @@ Claude `/session` user-scope toggle is therefore a silent no-op today. Change it
   - a `write` with no string `content` is skipped;
   - `index` / `title` are populated.
 - Superpowers plan counter: a fresh superpowers idle increments the journal `plans` count
-  exactly once; a morph-in-place and a re-capture increment zero times.
+  exactly once; a morph-in-place, a re-capture and a new-write-key re-run (spec, then plan)
+  increment zero times.
 - `opencode/runtime.ts`: tool-handler tests with a mocked `ctx` (reuse the project's
   type-safe mock helpers / `spawnSyncResult()` seam for the CLI boundary):
   - assert the JSON report shape for `capture_config` and `capture_session_print` (`events:
