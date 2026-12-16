@@ -25,6 +25,7 @@ import {
   type PluginContext as CorePluginContext,
   makeOpenCodeSummarizer,
   onSessionIdle,
+  SESSION_DOC_PREFIX,
 } from "./capture.ts"
 import { type RuntimeContext, registerRuntime } from "./runtime.ts"
 import { resolveSessionTarget } from "./session-target.ts"
@@ -43,9 +44,6 @@ let basesSynced = false
 /** The sync currently running, if any — shared so overlapping triggers (setup plus an
  *  early `session.created`) never run two reconciliations against the vault at once. */
 let basesSyncInFlight: Promise<void> | null = null
-
-/** `ctx.storage` key prefix under which a session's document path is remembered. */
-const SESSION_DOC_PREFIX = "oc-sessiondoc:"
 
 /** Per-session promise chains: the tail of each session's queued vault work. */
 const sessionChains = new Map<string, Promise<void>>()
@@ -165,14 +163,20 @@ function readModelRef(value: unknown): string | undefined {
 }
 
 /** Create the session document for a new top-level session (when sessions are enabled) and
- *  remember its path for the idle capture. Runs on the session's chain. */
+ *  remember its path for the idle capture. The project directory comes from `data.location`,
+ *  else the session's own `Session.Info.location`, else the envelope location, else the
+ *  plugin location. Runs on the session's chain, never on the capture lane. */
 async function createSessionDocForEvent(
   ctx: PluginContext,
   sessionID: string,
   data: Record<string, unknown>,
   event: OpencodeEvent,
 ): Promise<void> {
-  const dir = asNonBlank(asRecord(data.location)?.directory) ?? ctx.location.directory
+  const dir =
+    asNonBlank(asRecord(data.location)?.directory) ??
+    (await resolveSessionTarget(ctx, sessionID)).directory ??
+    readEventDirectory(event) ??
+    ctx.location.directory
   const config = await loadConfig(dir)
   if (config.session.enabled !== true) return
   const docPath = await createSessionDocAsync({

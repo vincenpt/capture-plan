@@ -122,7 +122,10 @@ function makePluginStub(messages: () => OpenCodeMessage[]): {
 /** Catch-all spawn spy: records every Obsidian CLI call, serves a sibling dir to `folders`
  *  (so a fresh capture allocates `008-`), and succeeds silently on everything else.
  *  `fail` lets a test force a non-zero exit for selected calls. */
-function installRecorder(fail?: (cmd: string[]) => boolean): {
+function installRecorder(
+  fail?: (cmd: string[]) => boolean,
+  stdoutFor?: (cmd: string[]) => string | undefined,
+): {
   restore: () => void
   calls: string[][]
 } {
@@ -134,6 +137,8 @@ function installRecorder(fail?: (cmd: string[]) => boolean): {
       const folderArg = cmd.find((c) => c.startsWith("folder=")) ?? ""
       result.stdout = `${folderArg.slice("folder=".length)}/007-existing`
     }
+    const served = stdoutFor?.(cmd)
+    if (served !== undefined) result.stdout = served
     if (fail?.(cmd)) {
       result.exitCode = 1
       result.success = false
@@ -928,6 +933,8 @@ describe("onSessionIdle — session documents", () => {
     expect(opts.session).toEqual(enabledConfig.session)
     // started = the earliest message time (the user message's `time.created`).
     expect(opts.started).toBe(new Date(CREATE).toISOString())
+    // The lazily created doc carries the session's model (normalized from the messages).
+    expect(opts.model).toBe("claude-opus-4-6")
     expect(storage.get("oc-sessiondoc:ses_lazy")).toBe("Claude/Sessions/2026/12-16/ses_lazy.md")
     expect(writerSpy.mock.calls[0][0].sessionDocPath).toBe("Claude/Sessions/2026/12-16/ses_lazy.md")
     // The plan note's session YAML links the doc, and the writer upserts that very path.
@@ -981,11 +988,38 @@ describe("onSessionIdle — session documents", () => {
     restore()
     loadSpy.mockRestore()
 
+    // No message names a model ("unknown"): the doc gets no model rather than "unknown".
+    expect(createSpy.mock.calls[0][0].model).toBeUndefined()
     const started = Date.parse(createSpy.mock.calls[0][0].started)
     expect(started).toBeGreaterThanOrEqual(before)
     expect(started).toBeLessThanOrEqual(Date.now())
     // A null result (doc already exists / create failed) stores nothing.
     expect(storage.has("oc-sessiondoc:ses_now")).toBe(false)
+  })
+
+  it("stores and links an already-existing session doc found by the lazy branch", async () => {
+    const messages = makeMessages()
+    const { ctx, storage } = makePluginStub(() => messages)
+    const isDocRead = (cmd: string[]) =>
+      cmd.includes("read") && cmd.some((a) => a.startsWith("path=Claude/Sessions/"))
+    const { restore, calls } = installRecorder(undefined, (cmd) =>
+      isDocRead(cmd) ? "---\nsession_id: ses_exist\n---\n# Session Log\n" : undefined,
+    )
+    const loadSpy = spyOn(configModule, "loadConfig").mockResolvedValue(enabledConfig)
+
+    await onSessionIdle(ctx, { sessionID: "ses_exist", directory: "/proj/capture-plan" })
+    restore()
+    loadSpy.mockRestore()
+
+    const stored = storage.get("oc-sessiondoc:ses_exist")
+    expect(typeof stored).toBe("string")
+    expect(String(stored)).toMatch(/^Claude\/Sessions\/.+ses_exist$/)
+    // The writer upserts that very doc, back-linking the summary into it.
+    const docWrites = calls.filter(
+      (c) => c.includes("create") && c.includes(`path=${String(stored)}`),
+    )
+    expect(docWrites.length).toBe(1)
+    expect(contentOf(docWrites[0])).toContain("/summary|Done: ")
   })
 
   it("creates no session doc and passes no path when sessions are disabled", async () => {

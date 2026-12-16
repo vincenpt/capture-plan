@@ -93,8 +93,9 @@ const DEFAULT_SUMMARIZE_MODEL = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 /** `ctx.storage` key prefix for OpenCode capture idempotency records. */
 const STORAGE_PREFIX = "oc-capture:"
 
-/** `ctx.storage` key prefix for a session's document path (written at `session.created`). */
-const SESSION_DOC_PREFIX = "oc-sessiondoc:"
+/** `ctx.storage` key prefix for a session's document path (`oc-sessiondoc:<sessionID>`), written
+ *  at `session.created` by the entrypoint or lazily by {@link onSessionIdle}. */
+export const SESSION_DOC_PREFIX = "oc-sessiondoc:"
 
 /** Idempotency value persisted under `oc-capture:${sessionID}` in `ctx.storage`. */
 interface OpenCodeCaptureStorage {
@@ -289,12 +290,27 @@ export async function buildOpencodeState(opts: BuildOpencodeStateOptions): Promi
 }
 
 /**
- * Handle an OpenCode session-idle event.
+ * Handle an OpenCode session-idle event (a succeeded run).
  *
- * Ingest the session messages, and when there is a capture (execution activity), write
- * the execution outputs via the shared writer. Idempotency: the consumed message count is
- * persisted in `ctx.storage`; a later idle with the same count writes nothing, while a new
- * message re-captures in place (reusing the stored directory/title).
+ * Ingest the session messages, and when there is a capture (execution activity or assistant
+ * text), write the execution outputs via the shared writer. Idempotency: the consumed message
+ * count is persisted in `ctx.storage` (`oc-capture:<sessionID>`); a later run with the same
+ * count writes nothing, while new messages re-capture in place (reusing the stored
+ * directory/title).
+ *
+ * Superpowers routing: `write` calls to a superpowers spec/plan path go through
+ * `writeOpenCodeSuperpowersPlan` (plan.md + spec.md + a plan revision in the journal) before
+ * the summary, morphing an earlier opencode-only directory in place. The plan writer runs only
+ * when a write's identity key (normalized path + sha256 of content) is not yet in the stored
+ * `spWriteKeys`, so re-runs without new writes rewrite only the summary, and a compaction that
+ * hides earlier writes neither hides a new plan nor replays an old one.
+ *
+ * Session document (when `[session] enabled`): reuse the path stored under
+ * `oc-sessiondoc:<sessionID>` at `session.created`, else create it lazily (or adopt an existing
+ * doc) and store its path; that path is linked from the plan and upserted by the writer.
+ *
+ * A failed summary write pins the directory, title, kind and write keys without advancing the
+ * message count, so the next run retries the summary in the same directory.
  */
 export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): Promise<void> {
   const config = await loadConfig(ev.directory)
@@ -331,6 +347,7 @@ export async function onSessionIdle(ctx: PluginContext, ev: OpenCodeIdleEvent): 
         vault: config.vault,
         project,
         started: new Date(earliestStartedAt(messages) ?? Date.now()).toISOString(),
+        ...(cap.stats.model && cap.stats.model !== "unknown" ? { model: cap.stats.model } : {}),
         harness: "opencode",
         ocVersion: ctx.app.version,
       })

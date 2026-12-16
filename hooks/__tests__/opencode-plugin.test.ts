@@ -399,6 +399,19 @@ describe("opencode plugin entrypoint", () => {
       expect(storageSets).toContainEqual(["oc-sessiondoc:ses_a", "Claude/Sessions/ses_a.md"])
     })
 
+    it("resolves the session's directory via session.get when data.location is absent", async () => {
+      config.session.enabled = true
+      const event = created("ses_b")
+      const data = event.data as Record<string, unknown>
+      delete data.location
+      await queue.push(event)
+      await settle()
+
+      expect(createDocSpy).toHaveBeenCalledTimes(1)
+      expect(loadConfigDirs.at(-1)).toBe("/proj/session-b")
+      expect(createDocSpy.mock.calls[0][0].project).toBe("session-b")
+    })
+
     it("creates no session doc for child sessions or when disabled", async () => {
       config.session.enabled = true
       await queue.push(created("ses_child", { parentID: "ses_a" }))

@@ -663,14 +663,14 @@ describe("session doc harness provenance", () => {
     expect(content).toContain("`start` —")
   })
 
-  it("returns null without writing when the doc already exists", async () => {
+  it("returns the existing path without writing when the doc already exists", async () => {
     const store = {
       existing: "---\nsession_id: ses_abc\n---\n" as string | null,
       created: [] as string[],
     }
     const restore = spyAsyncVault(store)
     try {
-      expect(await createSessionDocAsync(OC_OPTS)).toBeNull()
+      expect(await createSessionDocAsync(OC_OPTS)).toBe(DOC_PATH)
     } finally {
       restore()
     }

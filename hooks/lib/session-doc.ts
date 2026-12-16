@@ -315,7 +315,7 @@ export function createSessionDoc(opts: CreateSessionDocOpts): string | null {
   return result.success ? docPath : null
 }
 
-/** Async mirror of createSessionDoc for the OpenCode plugin: awaited, timeout-bounded CLI calls and no sync spawn. Returns the doc path on success, null on failure or if the doc already exists. */
+/** Async mirror of createSessionDoc for the OpenCode plugin: awaited, timeout-bounded CLI calls and no sync spawn. Returns the doc path on success, the existing doc's path (unchanged, nothing written) if it already exists, and null on failure. Unlike the sync Claude variant, an existing doc yields its path so the caller can store and link it. */
 export async function createSessionDocAsync(opts: CreateSessionDocOpts): Promise<string | null> {
   const projectSlug = toSlug(opts.project || FALLBACK_PROJECT)
   const docPath = await resolveSessionDocPathAsync(
@@ -325,7 +325,7 @@ export async function createSessionDocAsync(opts: CreateSessionDocOpts): Promise
     opts.vault,
   )
   const existing = await readVaultNoteAsync(docPath, opts.vault)
-  if (existing) return null
+  if (existing) return docPath
 
   const result = await createVaultNoteAsync(docPath, buildNewSessionDocContent(opts), opts.vault)
   return result.success ? docPath : null
