@@ -1,5 +1,46 @@
-import { describe, expect, it } from "bun:test"
-import { runCommand, runCommandSync } from "../lib/spawn.ts"
+import { afterEach, describe, expect, it } from "bun:test"
+import { copyFileSync, mkdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { obsidianCommand, runCommand, runCommandSync } from "../lib/spawn.ts"
+
+describe("obsidianCommand", () => {
+  const originalLocalAppData = process.env.LOCALAPPDATA
+  let fakeLocalAppData: string | null = null
+
+  afterEach(() => {
+    process.env.LOCALAPPDATA = originalLocalAppData
+    if (fakeLocalAppData) rmSync(fakeLocalAppData, { recursive: true, force: true })
+    fakeLocalAppData = null
+  })
+
+  it("falls back to the bare `obsidian` command when no console client is installed", () => {
+    process.env.LOCALAPPDATA = join(tmpdir(), `cp-no-obsidian-${Date.now()}`)
+    expect(obsidianCommand()).toBe("obsidian")
+  })
+
+  // Bun cannot spawn a `.com` file at all ("Executable not found in $PATH"), so returning
+  // `Obsidian.com` broke every Claude-hook vault write. A real install ships both
+  // `Obsidian.com` and `Obsidian.exe`; the resolved command must be spawnable from this runtime.
+  it.skipIf(process.platform !== "win32")(
+    "resolves an Obsidian command this runtime can spawn",
+    () => {
+      fakeLocalAppData = join(tmpdir(), `cp-obsidian-${Date.now()}`)
+      const obsidianDir = join(fakeLocalAppData, "Programs", "Obsidian")
+      mkdirSync(obsidianDir, { recursive: true })
+      const hostname = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "hostname.exe")
+      copyFileSync(hostname, join(obsidianDir, "Obsidian.com"))
+      copyFileSync(hostname, join(obsidianDir, "Obsidian.exe"))
+      process.env.LOCALAPPDATA = fakeLocalAppData
+
+      const command = obsidianCommand()
+      expect(command.toLowerCase().startsWith(obsidianDir.toLowerCase())).toBe(true)
+      const result = runCommandSync([command])
+      expect(result.success).toBe(true)
+      expect(result.stdout.trim().length).toBeGreaterThan(0)
+    },
+  )
+})
 
 describe("runCommandSync", () => {
   it("captures stdout, success, and exit code", () => {

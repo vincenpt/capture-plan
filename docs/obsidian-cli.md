@@ -31,7 +31,8 @@
 obsidian <command> [options]
 ```
 
-- **Windows launcher**: Node's process launcher resolves bare `obsidian` to the GUI `Obsidian.exe`, which can wait indefinitely during application startup and block its parent process. The console client `Obsidian.com` is installed beside it at `%LOCALAPPDATA%\Programs\Obsidian\Obsidian.com`, but is not necessarily on `PATH`; capture-plan prefers that path when it exists.
+- **Windows launcher**: Node's process launcher resolves bare `obsidian` to the GUI `Obsidian.exe`, which can wait indefinitely during application startup and block its parent process. The console client `Obsidian.com` is installed beside it at `%LOCALAPPDATA%\Programs\Obsidian\Obsidian.com`, but is not necessarily on `PATH`; capture-plan prefers that install directory when it exists.
+- **Bun cannot spawn `.com` files**: Bun (1.3.x, Windows) fails any spawn of a `.com` file — by full path or bare name — with `Executable not found in $PATH` (ENOENT), so passing `…\Obsidian.com` broke every Claude-hook vault write. capture-plan therefore passes the install path *without an extension* (`…\Programs\Obsidian\Obsidian`): Node tries `.com` before `.exe` and keeps the console client, while Bun resolves it to `Obsidian.exe`, which also serves CLI commands when invoked from a hook. Note the directory also holds an extensionless bash shim named `obsidian`; neither runtime picks it for an extensionless full path.
 - **Vault targeting**: `vault=<name>` must be the first parameter before any command.
   ```shell
   obsidian vault=Notes create path="test.md" content="hello"

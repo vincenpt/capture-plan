@@ -40,13 +40,18 @@ function toWebStream(stream: Readable | null): ReadableStream<Uint8Array> {
   return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>
 }
 
-/** Resolve Obsidian's console client instead of its GUI executable on Windows. */
+/** Resolve Obsidian's console client instead of its GUI executable on Windows.
+ *
+ *  Returns the install's path WITHOUT an extension. Bun (the Claude hooks) cannot spawn a
+ *  `.com` file at all ("Executable not found in $PATH") and resolves the extensionless path
+ *  to `Obsidian.exe`, which also serves CLI commands; Node (the OpenCode plugin) tries `.com`
+ *  first and so keeps using the console client. */
 export function obsidianCommand(): string {
   if (process.platform === "win32") {
     const localAppData = process.env.LOCALAPPDATA
     if (localAppData) {
       const consoleClient = join(localAppData, "Programs", "Obsidian", "Obsidian.com")
-      if (existsSync(consoleClient)) return consoleClient
+      if (existsSync(consoleClient)) return consoleClient.slice(0, -".com".length)
     }
   }
   return "obsidian"
