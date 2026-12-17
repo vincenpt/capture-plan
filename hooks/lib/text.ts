@@ -136,9 +136,20 @@ export function getProjectLabel(cwd?: string): string {
   return parent && parent !== "." ? `${parent}/${base}` : base
 }
 
-/** Truncate a session ID to its first 8 characters for use in wikilinks. */
+/** OpenCode session ids: `ses_` + 12 hex digits derived from the creation time + a random tail. */
+const OPENCODE_SESSION_ID_RE = /^ses_[0-9a-f]{12}/
+
+/**
+ * Short form of a session ID for wikilinks and journal session markers.
+ *
+ * Claude session ids are random UUIDs, so their first 8 characters suffice. OpenCode ids
+ * lead with time-derived digits, so sessions started within the same hour or so share their
+ * first 8 characters and would merge into one journal callout; for those keep `ses_` plus the
+ * full 12-digit time part (still a searchable prefix of the full id).
+ */
 export function shortSessionId(id: string): string {
-  return id.slice(0, 8)
+  const openCode = id.match(OPENCODE_SESSION_ID_RE)
+  return openCode ? openCode[0] : id.slice(0, 8)
 }
 
 /** Build the vault path for a session document (project-based, no .md extension, no counter prefix). */

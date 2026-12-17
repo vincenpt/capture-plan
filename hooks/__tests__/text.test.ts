@@ -310,6 +310,21 @@ describe("shortSessionId", () => {
   it("returns full string if shorter than 8", () => {
     expect(shortSessionId("abc")).toBe("abc")
   })
+
+  it("keeps OpenCode ids distinct when they share the leading time digits", () => {
+    // OpenCode ids are `ses_` + 12 time-derived hex digits + a random tail, so sessions
+    // started within the same hour or so share their first 8 characters.
+    const a = shortSessionId("ses_d7b6c1585ffeT2yvppIv2tX26O")
+    const b = shortSessionId("ses_d7b6aa419ffemxa5qTwwD2osn7")
+    expect(a).toBe("ses_d7b6c1585ffe")
+    expect(b).toBe("ses_d7b6aa419ffe")
+    expect(a).not.toBe(b)
+  })
+
+  it("still truncates a short or non-hex ses_-prefixed id to 8 characters", () => {
+    expect(shortSessionId("ses_abc")).toBe("ses_abc")
+    expect(shortSessionId("ses_not-hex-at-all-xyz")).toBe("ses_not-")
+  })
 })
 
 describe("sessionDocPath", () => {
