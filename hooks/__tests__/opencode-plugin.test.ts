@@ -121,8 +121,11 @@ const sessions = new Map<string, Record<string, unknown>>([
   ["ses_child", sessionInfo("ses_child", "/proj/session-a", "ses_a")],
   ["ses_boom", sessionInfo("ses_boom", "/proj/session-a")],
   ["ses_after", sessionInfo("ses_after", "/proj/session-a")],
-  ["ses_b", sessionInfo("ses_b", "/proj/session-b")],
-  ["ses_ser", sessionInfo("ses_ser", "/proj/session-ser")],
+  // Same location as the plugin, reported with the other separator style.
+  ["ses_b", sessionInfo("ses_b", "\\proj\\session-a")],
+  ["ses_ser", sessionInfo("ses_ser", "/proj/session-a/")],
+  // A session owned by another plugin instance (OpenCode loads one per location).
+  ["ses_other", sessionInfo("ses_other", "/proj/elsewhere")],
 ])
 
 /** A 2.5.1 event envelope: payload under `data`, optional envelope `location`. */
@@ -163,7 +166,7 @@ const ctx = {
       return { dispose: async () => void disposedRegistrations.push("skill") }
     },
   },
-  location: { directory: "/proj/setup-dir" },
+  location: { directory: "/proj/session-a" },
   event: { subscribe: queue.subscribe },
   session: {
     get: async ({ sessionID }: { sessionID: string }) => {
@@ -251,7 +254,7 @@ describe("opencode plugin entrypoint", () => {
     expect(raced).toBe("setup-done")
     expect(typeof cleanup).toBe("function")
     expect(syncSpy).toHaveBeenCalledTimes(1)
-    expect(loadConfigDirs[0]).toBe("/proj/setup-dir")
+    expect(loadConfigDirs[0]).toBe("/proj/session-a")
   })
 
   it("registers the runtime tools and skills during setup", () => {
@@ -294,9 +297,29 @@ describe("opencode plugin entrypoint", () => {
   })
 
   it("loads config from the session's own directory, not the plugin location", async () => {
-    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_a" }))
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_b" }))
     await settle()
-    expect(loadConfigDirs.at(-1)).toBe("/proj/session-a")
+    expect(loadConfigDirs.at(-1)).toBe("\\proj\\session-a")
+  })
+
+  it("skips sessions that belong to another plugin location", async () => {
+    const before = contextCalls.length
+    await queue.push(envelope("session.execution.succeeded", { sessionID: "ses_other" }))
+    await settle()
+    expect(contextCalls.length).toBe(before)
+  })
+
+  it("skips an unknown session whose event location is another plugin's", async () => {
+    const before = contextCalls.length
+    await queue.push(
+      envelope(
+        "session.execution.succeeded",
+        { sessionID: "ses_unknown" },
+        { directory: "/proj/elsewhere" },
+      ),
+    )
+    await settle()
+    expect(contextCalls.length).toBe(before)
   })
 
   it("skips subagent child sessions (parentID set)", async () => {
@@ -311,12 +334,12 @@ describe("opencode plugin entrypoint", () => {
       envelope(
         "session.execution.succeeded",
         { sessionID: "ses_unknown" },
-        { directory: "/proj/event-dir" },
+        { directory: "/proj/session-a/" },
       ),
     )
     await settle()
     expect(contextCalls.at(-1)).toBe("ses_unknown")
-    expect(loadConfigDirs.at(-1)).toBe("/proj/event-dir")
+    expect(loadConfigDirs.at(-1)).toBe("/proj/session-a/")
   })
 
   it("ignores the deprecated session.idle (succeeded already covers the run)", async () => {
@@ -412,8 +435,16 @@ describe("opencode plugin entrypoint", () => {
       await settle()
 
       expect(createDocSpy).toHaveBeenCalledTimes(1)
-      expect(loadConfigDirs.at(-1)).toBe("/proj/session-b")
-      expect(createDocSpy.mock.calls[0][0].project).toBe("session-b")
+      expect(loadConfigDirs.at(-1)).toBe("\\proj\\session-a")
+      expect(createDocSpy.mock.calls[0][0].project).toBe("session-a")
+    })
+
+    it("creates no session doc for a session in another plugin location", async () => {
+      config.session.enabled = true
+      await queue.push(created("ses_other", { location: { directory: "/proj/elsewhere" } }))
+      await settle()
+      expect(createDocSpy).not.toHaveBeenCalled()
+      expect(storageSets).toEqual([])
     })
 
     it("creates no session doc for child sessions or when disabled", async () => {

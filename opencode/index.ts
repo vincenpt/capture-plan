@@ -28,7 +28,7 @@ import {
   SESSION_DOC_PREFIX,
 } from "./capture.ts"
 import { type RuntimeContext, type RuntimeRegistration, registerRuntime } from "./runtime.ts"
-import { resolveSessionTarget } from "./session-target.ts"
+import { ownsDirectory, resolveSessionTarget } from "./session-target.ts"
 
 /** Debug-log path for base-management failures (written to the OS temp dir). */
 const BASES_DEBUG_LOG = join(tmpdir(), "capture-opencode-debug.log")
@@ -172,11 +172,13 @@ async function createSessionDocForEvent(
   data: Record<string, unknown>,
   event: OpencodeEvent,
 ): Promise<void> {
-  const dir =
+  const known =
     asNonBlank(asRecord(data.location)?.directory) ??
     (await resolveSessionTarget(ctx, sessionID)).directory ??
-    readEventDirectory(event) ??
-    ctx.location.directory
+    readEventDirectory(event)
+  // Another location's plugin instance creates that session's document.
+  if (!ownsDirectory(ctx.location.directory, known)) return
+  const dir = known ?? ctx.location.directory
   const config = await loadConfig(dir)
   if (config.session.enabled !== true) return
   const docPath = await createSessionDocAsync({
@@ -201,7 +203,10 @@ function handleEvent(ctx: PluginContext, config: Config, event: OpencodeEvent): 
     enqueueForSession(sessionID, async () => {
       const target = await resolveSessionTarget(ctx, sessionID)
       if (target.isChild) return
-      const directory = target.directory ?? readEventDirectory(event) ?? ctx.location.directory
+      const known = target.directory ?? readEventDirectory(event)
+      // Every loaded location's instance sees this event; only the session's own captures.
+      if (!ownsDirectory(ctx.location.directory, known)) return
+      const directory = known ?? ctx.location.directory
       await runOnCaptureLane(() => onSessionIdle(ctx, { sessionID, directory }))
     })
     return
