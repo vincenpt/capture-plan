@@ -135,6 +135,22 @@ describe("buildSessionPrintReport", () => {
     expect(report.session.model).toBe("claude-opus-4-6")
   })
 
+  it("takes the model from the messages when the session has none and nothing is capturable", async () => {
+    // OpenCode stores no session-level model for a session on the default model, and early in
+    // a run (no tool or text yet) the capture is null — the model must still be reported.
+    const ctx = stubCtx([v2User("hi"), v2Assistant([])])
+    const get = ctx.session.get
+    ctx.session.get = async (o) => {
+      const { model: _none, ...info } = (await get(o)) as Record<string, unknown>
+      return info
+    }
+
+    const report = await buildSessionPrintReport(ctx, "ses_abc123456789", "C:\\repo")
+
+    expect(report.transcript).toBeNull()
+    expect(report.session.model).toBe("claude-opus-4-6")
+  })
+
   it("returns an error report when the session cannot be read", async () => {
     const ctx = stubCtx([])
     ctx.session.context = async () => {

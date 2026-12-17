@@ -11,7 +11,12 @@ import {
   type SessionTranscriptSection,
 } from "../hooks/lib/session-print.ts"
 import { getProjectName, shortSessionId } from "../hooks/lib/text.ts"
-import { collectOpenCodeCapture, normalizeOpenCodeModel, type OpenCodeMessage } from "./ingest.ts"
+import {
+  collectOpenCodeCapture,
+  firstOpenCodeMessageModel,
+  normalizeOpenCodeModel,
+  type OpenCodeMessage,
+} from "./ingest.ts"
 
 /** The slice of the OpenCode plugin context the report reads. */
 export interface SessionReportContext {
@@ -106,7 +111,8 @@ export async function buildSessionPrintReport(
       startedAt: createdMs ?? undefined,
     })
 
-    const model = capture?.stats.model || sessionModel
+    // A session on the default model stores none of its own; fall back to the messages'.
+    const model = capture?.stats.model || sessionModel || firstOpenCodeMessageModel(messages)
     let durationMs = capture?.stats.durationMs ?? 0
     if (durationMs <= 0 && createdMs !== null) durationMs = Math.max(0, Date.now() - createdMs)
 

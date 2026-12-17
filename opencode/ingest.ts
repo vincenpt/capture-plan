@@ -572,6 +572,17 @@ function markToolError(flatTools: FlatToolUse[], errorId: string): void {
   }
 }
 
+/** The normalized model of the first message that carries one, else "". */
+export function firstOpenCodeMessageModel(messages: readonly OpenCodeMessage[]): string {
+  for (const message of messages) {
+    const record = asRecord(message)
+    const model = record ? readMessageModel(record) : null
+    const normalized = model ? normalizeOpenCodeModel(model) : ""
+    if (normalized) return normalized
+  }
+  return ""
+}
+
 /** Resolve the stats model: the caller's model, else the first per-message model, else "unknown". */
 function resolveModel(model: string, messageModels: readonly string[]): string {
   const fromOpts = normalizeOpenCodeModel(model)
